@@ -1,0 +1,28 @@
+name = "lifex-gf-relay"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+# Optional: serve from your own hostname instead of *.workers.dev
+# routes = [{ pattern = "relay.lifexmarketing.com", custom_domain = true }]
+
+[vars]
+RETENTION_DAYS = "45"          # entries older than this are deleted daily
+HEARTBEAT_STALE_HOURS = "48"   # a site with no heartbeat for this long is flagged stale
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lifex-spam-review"
+database_id = "0b528842-b49d-4e52-9d42-231c398c78c5"
+
+[triggers]
+crons = ["17 7 * * *"]         # daily retention purge (UTC)
+
+[observability]
+enabled = true
+
+# Secrets (set with `npx wrangler secret put`, never in this file):
+#   KEY_WRAP      long random string; encrypts each site's key in D1
+#   ADMIN_TOKEN   long random string; Bearer token to issue and revoke site keys
+#   REVIEW_TOKEN  long random string; Bearer token for the MCP server, dashboard and review job

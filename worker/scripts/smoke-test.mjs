@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+// End-to-end check of the Worker. Run against `npm run dev` (local) or the deployed URL.
+// Usage: BASE=http://localhost:8787 ADMIN_TOKEN=... REVIEW_TOKEN=... node scripts/smoke-test.mjs
+// Uses a throwaway site name, then revokes it at the end.
+import { createHmac } from 'node:crypto';
+
+const BASE = (process.env.BASE || 'http://localhost:8787').replace(/\/$/, '');
+const ADMIN = process.env.ADMIN_TOKEN;
+const REVIEW = process.env.REVIEW_TOKEN;
+if (!ADMIN || !REVIEW) {
+  console.error('Set ADMIN_TOKEN and REVIEW_TOKEN.');
+  process.exit(1);
+}
+const SITE = `smoke-${Date.now()}.test`;
+let failures = 0;
+
+function check(name, cond, detail = '') {
+  console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  ' + detail}`);
+  if (!cond) failures++;
+}
+
+async function call(method, path, { token, body } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+
+async function signed(path, key, data, { site = SITE, ts = Math.floor(Date.now() / 1000) } = {}) {
+  const body = JSON.stringify(data);
+  const sig = createHmac('sha256', key).update(`${ts}.${body}`).digest('hex');
+  const res = await fetch(BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Relay-Site': site, 'X-Relay-Timestamp': String(ts), 'X-Relay-Signature': sig },
+    body,
+  });
+  return { status: res.status, data: await res.json().catch(() => null) };
+}
+
+const entry = (id, status, email) => ({
+  entry_id: id,
+  form_id: 1,
+  form_title: 'Contact',
+  status,
+  submitted_at: new Date().toISOString(),
+  source_url: `https://${SITE}/contact/`,
+  ip: '203.0.113.7',
+  user_agent: 'smoke-test',
+  admin_url: `https://${SITE}/wp-admin/admin.php?page=gf_entries&view=entry&id=1&lid=${id}`,
+  spam_tools: ['gf-akismet-addon'],
+  fields: [
+    { label: 'Name', type: 'name', value: 'Test Person' },
+    { label: 'Email', type: 'email', value: email },
+    { label: 'Message', type: 'textarea', value: 'Looking for a quote on a deck.' },
+  ],
+  notes: [],
+});
+
+// 1. Admin: issue a key
+let r = await call('POST', `/v1/admin/sites/${SITE}/key`, { token: 'wrong' });
+check('admin rejects a bad token', r.status === 401, r.status);
+r = await call('POST', `/v1/admin/sites/${SITE}/key`, { token: ADMIN });
+check('admin issues a key', r.status === 200 && /^[0-9a-f]{64}$/.test(r.data?.key || ''), JSON.stringify(r.data));
+const KEY = r.data?.key;
+
+// 2. Signed calls
+r = await signed('/v1/ingest', 'f'.repeat(64), { site: SITE, entry: entry(1, 'spam', 'a@example.com') });
+check('ingest rejects the wrong key', r.status === 401 && r.data?.error === 'bad_signature', JSON.stringify(r.data));
+r = await signed('/v1/ingest', KEY, { site: SITE, entry: entry(1, 'spam', 'a@example.com') }, { ts: Math.floor(Date.now() / 1000) - 3600 });
+check('ingest rejects an old timestamp', r.status === 401 && r.data?.error === 'timestamp_out_of_range', JSON.stringify(r.data));
+r = await signed('/v1/ingest', KEY, { site: 'other-site.test', entry: entry(1, 'spam', 'a@example.com') }, { site: 'other-site.test' });
+check('ingest rejects an unknown site', r.status === 401 && r.data?.error === 'unknown_site', JSON.stringify(r.data));
+r = await signed('/v1/ingest', KEY, { site: SITE, entry: entry(1, 'spam', 'lead@gmail.com') });
+check('ingest stores a spam entry', r.status === 200, JSON.stringify(r.data));
+r = await signed('/v1/ingest', KEY, { site: SITE, entry: entry(2, 'active', 'bot@mailinator.com') });
+check('ingest stores a non-spam entry', r.status === 200, JSON.stringify(r.data));
+r = await signed('/v1/ingest', KEY, { site: SITE, entry: entry(2, 'active', 'bot@mailinator.com') });
+check('re-sending the same entry is accepted', r.status === 200, JSON.stringify(r.data));
+r = await signed('/v1/status', KEY, { site: SITE, entry_id: 999, status: 'trash', previous_status: 'active' });
+check('status on an unknown entry returns unknown_entry', r.status === 404 && r.data?.error === 'unknown_entry', JSON.stringify(r.data));
+r = await signed('/v1/heartbeat', KEY, { site: SITE, plugin_version: '2.0.0', gf_version: '3.2.3.1', spam_tools: ['gf-akismet-addon'], entries_last_24h: 2, spam_last_24h: 1, unrelayed: 0 });
+check('heartbeat accepted', r.status === 200, JSON.stringify(r.data));
+
+// 3. Review: queue, verdicts, findings
+r = await call('GET', `/v1/entries?site=${SITE}&sort=submitted_at&dir=asc`, { token: REVIEW });
+const rows = r.data?.entries || [];
+check('dashboard listing shows exactly 2 entries (no duplicate)', r.status === 200 && r.data.total === 2, JSON.stringify(r.data));
+const spamRow = rows.find((e) => e.entry_id === 1);
+const passRow = rows.find((e) => e.entry_id === 2);
+check('initial_status recorded', spamRow?.initial_status === 'spam' && passRow?.initial_status === 'active');
+check('email_domain extracted', spamRow?.email_domain === 'gmail.com', spamRow?.email_domain);
+
+r = await call('GET', '/v1/queue?limit=200', { token: REVIEW });
+check('queue includes both pending entries', [spamRow?.id, passRow?.id].every((id) => r.data?.entries?.some((e) => e.id === id)));
+
+r = await call('PATCH', `/v1/entries/${spamRow.id}`, { token: REVIEW, body: { verdict: 'lead', reason: 'Real quote request', by: 'smoke-test' } });
+check('verdict recorded', r.status === 200 && r.data?.verdict === 'lead', JSON.stringify(r.data));
+r = await call('PATCH', `/v1/entries/${spamRow.id}`, { token: REVIEW, body: { verdict: 'junk', by: 'smoke-test' } });
+check('second verdict is refused (written once)', r.status === 409, JSON.stringify(r.data));
+r = await call('PATCH', `/v1/entries/${passRow.id}`, { token: REVIEW, body: { verdict: 'junk', reason: 'Disposable email', by: 'smoke-test' } });
+check('verdict on passed entry recorded', r.status === 200);
+
+r = await call('GET', '/v1/findings?hours=24', { token: REVIEW });
+check('findings: lead in to_rescue', r.data?.to_rescue?.some((e) => e.id === spamRow.id), JSON.stringify(r.data?.to_rescue?.map((e) => e.id)));
+check('findings: junk-that-passed in slipped_through', r.data?.slipped_through?.some((e) => e.id === passRow.id));
+
+// 4. Rescue: Not Spam on the site
+r = await signed('/v1/status', KEY, { site: SITE, entry_id: 1, status: 'active', previous_status: 'spam' });
+check('rescue reported', r.status === 200 && r.data?.rescued === true, JSON.stringify(r.data));
+r = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
+check('rescued entry keeps initial_status spam and gets rescued_at', r.data?.initial_status === 'spam' && r.data?.gf_status === 'active' && !!r.data?.rescued_at, JSON.stringify(r.data));
+r = await call('GET', '/v1/findings?hours=24', { token: REVIEW });
+check('rescued entry leaves to_rescue', !r.data?.to_rescue?.some((e) => e.id === spamRow.id));
+
+// 5. Sites and revocation
+r = await call('GET', '/v1/sites', { token: REVIEW });
+const s = r.data?.sites?.find((x) => x.site === SITE);
+check('site listed with key and heartbeat', s?.has_key && s?.gf_version === '3.2.3.1' && s?.stale === false, JSON.stringify(s));
+r = await call('POST', `/v1/admin/sites/${SITE}/revoke`, { token: ADMIN });
+check('site revoked', r.status === 200, JSON.stringify(r.data));
+r = await signed('/v1/heartbeat', KEY, { site: SITE });
+check('revoked site gets 403 site_revoked', r.status === 403 && r.data?.error === 'site_revoked', JSON.stringify(r.data));
+r = await call('GET', '/v1/summary', { token: REVIEW });
+check('summary responds', r.status === 200 && r.data?.by_verdict, JSON.stringify(r.data));
+
+console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
+process.exit(failures ? 1 : 0);

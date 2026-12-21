@@ -1,0 +1,16 @@
+{
+  "name": "lifex-gf-relay",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute lifex-spam-review --remote --file=schema.sql",
+    "db:init:local": "wrangler d1 execute lifex-spam-review --local --file=schema.sql",
+    "test": "node scripts/smoke-test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
