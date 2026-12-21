@@ -276,8 +276,7 @@ async function issueKey(site, env) {
     ok: true,
     site,
     key,
-    wp_config: `define( 'LIFEX_RELAY_KEY', '${key}' );`,
-    note: 'Store this in the site\'s wp-config.php now. It is not shown again; issuing another key replaces it.',
+    note: 'Paste this into Forms > LifeX Relay on the site now. It is not shown again; issuing another key replaces it.',
   });
 }
 

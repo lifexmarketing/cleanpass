@@ -90,14 +90,17 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/lifex-gf-spam-relay.php` (v2.0.0) is a regular plugin, not an mu-plugin. Upload it to `wp-content/plugins/`, activate it, and add to `wp-config.php`:
+`wordpress/lifex-gf-spam-relay.php` (v2.1.0) is a regular plugin, not an mu-plugin. Upload it to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → LifeX Relay**, paste the site's key from step 3 (or from the LifeX MCP panel: Form relay → Relay sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
-```php
-define( 'LIFEX_RELAY_URL', 'https://lifex-gf-relay.lifex-marketing.workers.dev' );
-define( 'LIFEX_RELAY_KEY', '<key from step 3>' );
-```
+Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
-Optional: `LIFEX_RELAY_SITE` (override the host; it must match the name the key was issued for, without `www.`), `LIFEX_RELAY_FORCE` (relay on a non-production environment), `LIFEX_RELAY_RESEND_ON_RESCUE` (set `false` to skip sending notifications on Not Spam).
+- **Relay key:** write-only. The page never shows it again; paste a new key to replace it, or remove it. Deleting the plugin deletes the key.
+- **Rescue emails:** send the form's notification emails when an entry is marked Not Spam (on by default).
+- **Environments:** also relay when `WP_ENVIRONMENT_TYPE` is not `production` (off by default).
+
+The Worker address is built in. Saving a key also records the site's address (without `www.`), which is the name the site reports as. If the site's address later changes, as on a staging copy made from the live database, relaying pauses and the Plugins screen says why. A live site that moved needs a key issued for its new name.
+
+For many sites, `wp lifex-relay set-key < key.txt` saves a key from the command line; it reads STDIN so the key stays out of shell history.
 
 What it does:
 

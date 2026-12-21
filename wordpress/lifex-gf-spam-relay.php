@@ -2,36 +2,35 @@
 /**
  * Plugin Name: LifeX GF Relay
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.0.0
+ * Version:     2.1.0
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
  * Install as a regular plugin: wp-content/plugins/lifex-gf-spam-relay.php (or in its own folder).
  *
- * Required in wp-config.php:
- *   define( 'LIFEX_RELAY_URL', 'https://lifex-gf-relay.lifex-marketing.workers.dev' );
- *   define( 'LIFEX_RELAY_KEY', '<64-hex key from POST /v1/admin/sites/<site>/key>' );
- *
- * Optional:
- *   define( 'LIFEX_RELAY_SITE', 'example.com' );          // override the host that identifies this site
- *   define( 'LIFEX_RELAY_FORCE', true );                  // relay even when WP_ENVIRONMENT_TYPE is not "production"
- *   define( 'LIFEX_RELAY_RESEND_ON_RESCUE', false );      // don't send notifications when an entry is marked Not Spam
+ * Setup: Forms > LifeX Relay. Paste the site's key from the LifeX MCP panel (Form relay > Relay sites).
+ * The key is stored in this site's options, write-only: the page never shows it again. The site address
+ * at the time of saving is recorded, and relaying pauses if the address later changes, so a staging copy
+ * made from the live database never reports as the live site.
  *
  * WP-CLI:
+ *   wp lifex-relay set-key       read a key from STDIN and save it, e.g. `wp lifex-relay set-key < key.txt`
  *   wp lifex-relay status        show config and test the connection (sends a heartbeat)
  *   wp lifex-relay sweep         send entries from the last 14 days that the Worker has not acknowledged
  *   wp lifex-relay send <id>     send one entry now
  *
  * Rescue page: wp-admin/admin.php?page=lifex-relay-rescue&entry=<id> (linked from the LifeX dashboard and
  * from the box on each Gravity Forms entry). One click does both halves of a rescue: marks the entry Not Spam
- * and sends the form's notification emails. Works even before the Worker constants are set.
+ * and sends the form's notification emails. Works even before a key is saved.
  *
  * Every handler catches its own errors, so a relay problem can never break a form submission.
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'LIFEX_RELAY_VERSION', '2.0.0' );
+define( 'LIFEX_RELAY_VERSION', '2.1.0' );
+define( 'LIFEX_RELAY_DEFAULT_URL', 'https://lifex-gf-relay.lifex-marketing.workers.dev' );
+define( 'LIFEX_RELAY_SETTINGS_OPTION', 'lifex_relay_settings' ); // key, site it was saved for, rescue and environment choices
 define( 'LIFEX_RELAY_META', 'lifex_relayed' );                // unix time the Worker last acknowledged the entry
 define( 'LIFEX_RELAY_PENDING_META', 'lifex_relay_pending' );  // a status change the Worker has not acknowledged yet
 define( 'LIFEX_RELAY_RESCUE_META', 'lifex_rescue_notified' );
@@ -49,12 +48,60 @@ function lifex_relay_blocked_types() {
 /* Config and state                                                           */
 /* -------------------------------------------------------------------------- */
 
+function lifex_relay_settings() {
+	$saved = get_option( LIFEX_RELAY_SETTINGS_OPTION, array() );
+	return array_merge(
+		array(
+			'key'      => '',    // 64 hex characters from the LifeX MCP panel
+			'site'     => '',    // the address the key was saved on; sends pause if the site's address changes
+			'saved_at' => 0,
+			'resend'   => true,  // send the missed notification emails when an entry is marked Not Spam
+			'any_env'  => false, // also relay when WP_ENVIRONMENT_TYPE is not "production"
+		),
+		is_array( $saved ) ? $saved : array()
+	);
+}
+
+function lifex_relay_save_settings( array $changes ) {
+	update_option( LIFEX_RELAY_SETTINGS_OPTION, array_merge( lifex_relay_settings(), $changes ), false );
+}
+
+/** The Worker's address. Fixed for every site; the filter exists for local testing only. */
+function lifex_relay_url() {
+	return untrailingslashit( (string) apply_filters( 'lifex_relay_url', LIFEX_RELAY_DEFAULT_URL ) );
+}
+
+function lifex_relay_key() {
+	return (string) lifex_relay_settings()['key'];
+}
+
 function lifex_relay_configured() {
-	return defined( 'LIFEX_RELAY_URL' ) && defined( 'LIFEX_RELAY_KEY' ) && LIFEX_RELAY_URL && LIFEX_RELAY_KEY;
+	return (bool) preg_match( '/^[0-9a-f]{64}$/', lifex_relay_key() );
+}
+
+function lifex_relay_normalize_host( $host ) {
+	return preg_replace( '/^www\./', '', strtolower( trim( (string) $host ) ) );
+}
+
+/** This site's address right now, without www. */
+function lifex_relay_current_host() {
+	return lifex_relay_normalize_host( wp_parse_url( home_url(), PHP_URL_HOST ) );
+}
+
+/** The site name the Worker knows this site by: the address the key was saved on. */
+function lifex_relay_site() {
+	$site = lifex_relay_settings()['site'];
+	return $site ? $site : lifex_relay_current_host();
+}
+
+/** False on a copy of the site at another address (staging, a clone, a moved domain). */
+function lifex_relay_address_matches() {
+	$site = lifex_relay_settings()['site'];
+	return '' === $site || $site === lifex_relay_current_host();
 }
 
 function lifex_relay_is_production() {
-	if ( defined( 'LIFEX_RELAY_FORCE' ) && LIFEX_RELAY_FORCE ) {
+	if ( lifex_relay_settings()['any_env'] ) {
 		return true;
 	}
 	return ! function_exists( 'wp_get_environment_type' ) || 'production' === wp_get_environment_type();
@@ -64,19 +111,49 @@ function lifex_relay_is_production() {
 function lifex_relay_enabled() {
 	return lifex_relay_configured()
 		&& class_exists( 'GFAPI' )
-		&& lifex_relay_is_production() // keeps staging copies from reporting as the live site
+		&& lifex_relay_address_matches() // keeps staging copies from reporting as the live site
+		&& lifex_relay_is_production()
 		&& ! lifex_relay_is_revoked();
 }
 
-function lifex_relay_site() {
-	$host = defined( 'LIFEX_RELAY_SITE' ) ? LIFEX_RELAY_SITE : wp_parse_url( home_url(), PHP_URL_HOST );
-	$host = strtolower( trim( (string) $host ) );
-	return preg_replace( '/^www\./', '', $host );
+/** Why relaying is off, in words for the settings page and WP-CLI; '' when it is on. */
+function lifex_relay_off_reason() {
+	if ( ! lifex_relay_configured() ) {
+		return 'No key saved yet.';
+	}
+	if ( ! class_exists( 'GFAPI' ) ) {
+		return 'Gravity Forms is not active.';
+	}
+	if ( ! lifex_relay_address_matches() ) {
+		return sprintf( 'This site\'s address is %s, but the key was saved on %s. Sending is paused, which is right for a staging copy. If the live site moved, add %s in the LifeX panel and save its new key here.', lifex_relay_current_host(), lifex_relay_settings()['site'], lifex_relay_current_host() );
+	}
+	if ( ! lifex_relay_is_production() ) {
+		return sprintf( 'This is a "%s" environment, not production.', wp_get_environment_type() );
+	}
+	if ( lifex_relay_is_revoked() ) {
+		return 'The key was revoked in the LifeX panel. Save a new key to resume.';
+	}
+	return '';
+}
+
+/**
+ * Validates and saves a key, recording this site's current address with it. Returns '' or an error.
+ * A new key clears any revocation or refusal left from the old one.
+ */
+function lifex_relay_apply_key( $key ) {
+	$key = strtolower( preg_replace( '/\s+/', '', (string) $key ) );
+	if ( ! preg_match( '/^[0-9a-f]{64}$/', $key ) ) {
+		return 'That is not a relay key. A key is 64 characters, 0-9 and a-f, copied from the LifeX panel.';
+	}
+	lifex_relay_save_settings( array( 'key' => $key, 'site' => lifex_relay_current_host(), 'saved_at' => time() ) );
+	lifex_relay_update_state( array( 'auth_error' => '', 'auth_error_at' => 0 ) );
+	return '';
 }
 
 /** Fingerprint of the configured key, so a revocation only sticks until a new key is set. */
 function lifex_relay_key_fingerprint() {
-	return defined( 'LIFEX_RELAY_KEY' ) ? substr( hash( 'sha256', (string) LIFEX_RELAY_KEY ), 0, 16 ) : '';
+	$key = lifex_relay_key();
+	return '' !== $key ? substr( hash( 'sha256', $key ), 0, 16 ) : '';
 }
 
 function lifex_relay_state() {
@@ -230,7 +307,7 @@ add_action( 'gform_delete_entry', function ( $entry_id ) {
 
 // Daily sweep + heartbeat. The random offset spreads the fleet across the hour.
 add_action( 'init', function () {
-	if ( lifex_relay_configured() && lifex_relay_is_production() && ! wp_next_scheduled( 'lifex_relay_daily' ) ) {
+	if ( lifex_relay_configured() && lifex_relay_address_matches() && lifex_relay_is_production() && ! wp_next_scheduled( 'lifex_relay_daily' ) ) {
 		wp_schedule_event( time() + wp_rand( 300, 3600 ), 'daily', 'lifex_relay_daily' );
 	}
 } );
@@ -249,9 +326,24 @@ register_deactivation_hook( __FILE__, function () {
 	wp_clear_scheduled_hook( 'lifex_relay_daily' );
 } );
 
-// Tell admins when the Worker has shut this site off, or keeps refusing it.
+// Tell admins when the Worker has shut this site off or keeps refusing it (every screen), and, on the
+// Plugins screen, when the relay still needs its key or is paused because the address changed.
 add_action( 'admin_notices', function () {
-	if ( ! current_user_can( 'manage_options' ) || ! lifex_relay_configured() ) {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$settings_link = '<a href="' . esc_url( lifex_relay_settings_url() ) . '">Forms &rarr; LifeX Relay</a>';
+	$on_plugins    = isset( $GLOBALS['pagenow'] ) && 'plugins.php' === $GLOBALS['pagenow'];
+	if ( ! lifex_relay_configured() ) {
+		if ( $on_plugins ) {
+			printf( '<div class="notice notice-warning"><p><strong>LifeX GF Relay:</strong> paste this site\'s relay key in %s to start sending form entries for review.</p></div>', $settings_link ); // phpcs:ignore WordPress.Security.EscapeOutput
+		}
+		return;
+	}
+	if ( ! lifex_relay_address_matches() ) {
+		if ( $on_plugins ) {
+			printf( '<div class="notice notice-info"><p><strong>LifeX GF Relay:</strong> %s %s</p></div>', esc_html( lifex_relay_off_reason() ), $settings_link ); // phpcs:ignore WordPress.Security.EscapeOutput
+		}
 		return;
 	}
 	$state = lifex_relay_state();
@@ -265,10 +357,146 @@ add_action( 'admin_notices', function () {
 	if ( ! empty( $state['auth_error'] ) && ! empty( $state['auth_error_at'] ) && time() - (int) $state['auth_error_at'] < 2 * DAY_IN_SECONDS ) {
 		printf(
 			'<div class="notice notice-warning"><p><strong>LifeX GF Relay:</strong> %s</p></div>',
-			esc_html( sprintf( 'The review Worker is refusing this site (%s). Check LIFEX_RELAY_KEY and LIFEX_RELAY_SITE in wp-config.php.', $state['auth_error'] ) )
+			esc_html( sprintf( 'The review Worker is refusing this site (%s). Check the key in Forms > LifeX Relay.', $state['auth_error'] ) )
 		);
 	}
 } );
+
+/* -------------------------------------------------------------------------- */
+/* Settings page: Forms > LifeX Relay                                         */
+/* -------------------------------------------------------------------------- */
+
+function lifex_relay_settings_url() {
+	return admin_url( 'admin.php?page=lifex-relay' );
+}
+
+add_action( 'admin_menu', function () {
+	$parent = class_exists( 'GFForms' ) ? 'gf_edit_forms' : 'options-general.php';
+	add_submenu_page( $parent, 'LifeX Relay', 'LifeX Relay', 'manage_options', 'lifex-relay', 'lifex_relay_render_settings_page' );
+}, 20 );
+
+add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $links ) {
+	array_unshift( $links, '<a href="' . esc_url( lifex_relay_settings_url() ) . '">Settings</a>' );
+	return $links;
+} );
+
+/** Saves the settings form. do=save (key and choices), do=test (heartbeat), do=remove (forget the key). */
+add_action( 'admin_post_lifex_relay_settings', function () {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'You are not allowed to change the LifeX Relay settings.', 403 );
+	}
+	check_admin_referer( 'lifex_relay_settings' );
+	$do  = isset( $_POST['do'] ) ? sanitize_key( wp_unslash( $_POST['do'] ) ) : 'save';
+	$msg = 'saved';
+
+	if ( 'remove' === $do ) {
+		lifex_relay_save_settings( array( 'key' => '', 'site' => '', 'saved_at' => 0 ) );
+		wp_clear_scheduled_hook( 'lifex_relay_daily' );
+		$msg = 'removed';
+	} elseif ( 'test' === $do ) {
+		$msg = lifex_relay_enabled() ? ( lifex_relay_heartbeat() ? 'test_ok' : 'test_failed' ) : 'off';
+	} else {
+		lifex_relay_save_settings( array(
+			'resend'  => ! empty( $_POST['resend'] ),
+			'any_env' => ! empty( $_POST['any_env'] ),
+		) );
+		$key = isset( $_POST['key'] ) ? trim( (string) wp_unslash( $_POST['key'] ) ) : '';
+		if ( '' !== $key ) {
+			if ( lifex_relay_apply_key( $key ) ) {
+				$msg = 'bad_key';
+			} else {
+				// Test the new key right away, so a wrong paste shows up now and not days later.
+				$msg = lifex_relay_enabled() ? ( lifex_relay_heartbeat() ? 'key_ok' : 'key_failed' ) : 'key_saved_off';
+			}
+		}
+	}
+	wp_safe_redirect( add_query_arg( array( 'msg' => $msg ), lifex_relay_settings_url() ) );
+	exit;
+} );
+
+function lifex_relay_render_settings_page() {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$settings = lifex_relay_settings();
+	$state    = lifex_relay_state();
+	$off      = lifex_relay_off_reason();
+	$when     = function ( $t ) {
+		return $t ? esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', (int) $t ), 'M j, Y g:i a' ) ) : '&mdash;';
+	};
+	$refusal  = ! empty( $state['auth_error'] ) ? $state['auth_error'] : '';
+	$messages = array(
+		'saved'         => array( 'success', 'Settings saved.' ),
+		'key_ok'        => array( 'success', 'Key saved and accepted by the LifeX Worker. Form entries are now sent for review.' ),
+		'key_failed'    => array( 'error', 'Key saved, but the LifeX Worker refused it' . ( $refusal ? ' (' . $refusal . ')' : '' ) . '. Check that the key was created for ' . lifex_relay_site() . ' and copied in full.' ),
+		'key_saved_off' => array( 'warning', 'Key saved. Relaying is off for now: ' . $off ),
+		'bad_key'       => array( 'error', 'Not saved: a relay key is 64 characters, 0-9 and a-f, copied from the LifeX panel.' ),
+		'test_ok'       => array( 'success', 'Connection works: the LifeX Worker accepted a heartbeat from this site.' ),
+		'test_failed'   => array( 'error', 'The LifeX Worker did not accept the heartbeat' . ( $refusal ? ' (' . $refusal . ')' : '' ) . '. Details are in the PHP error log.' ),
+		'off'           => array( 'warning', 'Nothing sent: ' . $off ),
+		'removed'       => array( 'success', 'Key removed. This site no longer sends form entries for review.' ),
+	);
+	$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : '';
+
+	echo '<div class="wrap"><h1>LifeX Relay</h1>';
+	if ( isset( $messages[ $msg ] ) ) {
+		printf( '<div class="notice notice-%s"><p>%s</p></div>', esc_attr( $messages[ $msg ][0] ), esc_html( $messages[ $msg ][1] ) );
+	}
+	echo '<p>Sends every Gravity Forms entry on this site, spam included, to LifeX for review, so real leads caught as spam can be rescued.</p>';
+
+	echo '<h2>Status</h2><table class="widefat striped" style="max-width:760px"><tbody>';
+	$rows = array(
+		'Relay'            => $off ? '<strong>Off.</strong> ' . esc_html( $off ) : '<strong style="color:#008a20">Sending.</strong>',
+		'Reports as'       => esc_html( lifex_relay_site() ),
+		'Key'              => lifex_relay_configured() ? 'Saved ' . $when( $settings['saved_at'] ) . ' (hidden; paste a new one below to replace it)' : 'Not saved',
+		'Last accepted'    => $when( $state['last_ok_at'] ?? 0 ),
+		'Spam filters seen'=> esc_html( implode( ', ', lifex_relay_detect_tools() ) ?: 'none' ),
+	);
+	if ( $refusal ) {
+		$rows['Last refusal'] = esc_html( $refusal ) . ' at ' . $when( $state['auth_error_at'] ?? 0 );
+	}
+	if ( ! empty( $state['failed_deletes'] ) ) {
+		$rows['Unsent deletions'] = (int) count( $state['failed_deletes'] ) . ' (retried by the daily sweep)';
+	}
+	foreach ( $rows as $label => $value ) {
+		printf( '<tr><th scope="row" style="width:160px">%s</th><td>%s</td></tr>', esc_html( $label ), $value ); // phpcs:ignore WordPress.Security.EscapeOutput -- values escaped above
+	}
+	echo '</tbody></table>';
+
+	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+	wp_nonce_field( 'lifex_relay_settings' );
+	echo '<input type="hidden" name="action" value="lifex_relay_settings">';
+	echo '<h2>Settings</h2><table class="form-table" role="presentation"><tbody>';
+	printf(
+		'<tr><th scope="row"><label for="lifex-relay-key">Relay key</label></th><td><input type="password" id="lifex-relay-key" name="key" value="" class="regular-text code" autocomplete="off" spellcheck="false" placeholder="%s"><p class="description">From the LifeX MCP panel: Form relay &rarr; Relay sites &rarr; add %s. Saving it records this site\'s address with the key.</p></td></tr>',
+		esc_attr( lifex_relay_configured() ? 'Saved. Paste a new key to replace it.' : 'Paste the 64-character key' ),
+		esc_html( lifex_relay_current_host() )
+	);
+	printf(
+		'<tr><th scope="row">Rescue emails</th><td><label><input type="checkbox" name="resend" value="1"%s> Send the form\'s notification emails when an entry is marked Not Spam</label><p class="description">The client gets the lead email that spam filtering held back. Sent once per entry.</p></td></tr>',
+		$settings['resend'] ? ' checked' : ''
+	);
+	printf(
+		'<tr><th scope="row">Environments</th><td><label><input type="checkbox" name="any_env" value="1"%s> Also send from non-production environments</label><p class="description">Off by default, so a site marked staging or development never mixes test entries into the review.</p></td></tr>',
+		$settings['any_env'] ? ' checked' : ''
+	);
+	echo '</tbody></table><p class="submit">';
+	echo '<button type="submit" name="do" value="save" class="button button-primary">Save settings</button> ';
+	if ( lifex_relay_configured() ) {
+		echo '<button type="submit" name="do" value="test" class="button">Test connection</button> ';
+		echo '<button type="submit" name="do" value="remove" class="button button-link-delete" onclick="return confirm(\'Remove the relay key? Form entries stop being sent for review.\')">Remove key</button>';
+	}
+	echo '</p></form></div>';
+}
+
+register_uninstall_hook( __FILE__, 'lifex_relay_uninstall' );
+
+/** Deleting the plugin forgets the key and the relay's state. Entry meta stays, harmlessly. */
+function lifex_relay_uninstall() {
+	delete_option( LIFEX_RELAY_SETTINGS_OPTION );
+	delete_option( LIFEX_RELAY_STATE_OPTION );
+	wp_clear_scheduled_hook( 'lifex_relay_daily' );
+}
 
 /* -------------------------------------------------------------------------- */
 /* Rescue notifications                                                       */
@@ -277,10 +505,10 @@ add_action( 'admin_notices', function () {
 /**
  * Sends the form's "form_submission" notifications for an entry that was just marked Not Spam,
  * so the client gets the lead email they missed. Runs once per entry and leaves an entry note.
- * Works on every site with the plugin installed, even before the Worker constants are set.
+ * Works on every site with the plugin installed, even before a key is saved.
  */
 function lifex_relay_send_rescue_notifications( $entry_id ) {
-	if ( defined( 'LIFEX_RELAY_RESEND_ON_RESCUE' ) && ! LIFEX_RELAY_RESEND_ON_RESCUE ) {
+	if ( ! lifex_relay_resend_enabled() ) {
 		return false;
 	}
 	if ( ! class_exists( 'GFAPI' ) || gform_get_meta( $entry_id, LIFEX_RELAY_RESCUE_META ) ) {
@@ -336,7 +564,7 @@ function lifex_relay_rescue_url( $entry_id ) {
 }
 
 function lifex_relay_resend_enabled() {
-	return ! ( defined( 'LIFEX_RELAY_RESEND_ON_RESCUE' ) && ! LIFEX_RELAY_RESEND_ON_RESCUE );
+	return (bool) lifex_relay_settings()['resend'];
 }
 
 /** The form's active "form submission" notifications, with who each one goes to, for display. */
@@ -452,7 +680,7 @@ function lifex_relay_steps_html( $entry, $form ) {
 		'done'    => array( 'done', '<strong>Notification emails sent</strong>' . ( $when ? ' ' . esc_html( get_date_from_gmt( str_replace( array( 'T', 'Z' ), array( ' ', '' ), $when ), 'M j, Y g:i a' ) ) : '' ) ),
 		'todo'    => array( 'todo', '<strong>Send the notification emails</strong> the client missed' ),
 		'none'    => array( 'na', 'No notification emails to send: this form has no submission notifications' ),
-		'off'     => array( 'na', 'Notification emails are turned off for rescues on this site (LIFEX_RELAY_RESEND_ON_RESCUE)' ),
+		'off'     => array( 'na', 'Notification emails are turned off for rescues on this site (Forms &rarr; LifeX Relay)' ),
 		'unknown' => array( 'warn', '<strong>Notification emails:</strong> not sent by the relay. If this entry was never spam, Gravity Forms already sent them when it was submitted.' ),
 	);
 	list( $icon, $text ) = $notif[ $st['notified'] ];
@@ -844,12 +1072,15 @@ function lifex_relay_post( $path, $data ) {
 	if ( lifex_relay_is_revoked() ) {
 		return array( 'ok' => false, 'code' => 403, 'error' => 'site_revoked' );
 	}
+	if ( ! lifex_relay_address_matches() ) {
+		return array( 'ok' => false, 'code' => 0, 'error' => 'address_changed' );
+	}
 
 	$body = wp_json_encode( $data );
 	$ts   = (string) time();
-	$sig  = hash_hmac( 'sha256', $ts . '.' . $body, (string) LIFEX_RELAY_KEY );
+	$sig  = hash_hmac( 'sha256', $ts . '.' . $body, lifex_relay_key() );
 
-	$response = wp_remote_post( untrailingslashit( LIFEX_RELAY_URL ) . $path, array(
+	$response = wp_remote_post( lifex_relay_url() . $path, array(
 		'timeout'     => LIFEX_RELAY_TIMEOUT,
 		'redirection' => 0,
 		'data_format' => 'body',
@@ -873,15 +1104,15 @@ function lifex_relay_post( $path, $data ) {
 
 	if ( $code >= 200 && $code < 300 ) {
 		$state = lifex_relay_state();
-		if ( ! empty( $state['auth_error'] ) ) {
-			lifex_relay_update_state( array( 'auth_error' => '', 'auth_error_at' => 0 ) );
+		if ( ! empty( $state['auth_error'] ) || time() - (int) ( $state['last_ok_at'] ?? 0 ) > 300 ) {
+			lifex_relay_update_state( array( 'auth_error' => '', 'auth_error_at' => 0, 'last_ok_at' => time() ) );
 		}
 		return array( 'ok' => true, 'code' => $code, 'error' => '' );
 	}
 
 	if ( 403 === $code && 'site_revoked' === $error ) {
 		lifex_relay_update_state( array( 'revoked_at' => time(), 'revoked_key' => lifex_relay_key_fingerprint() ) );
-		lifex_relay_log( 'the Worker revoked this site; relaying stopped until a new LIFEX_RELAY_KEY is set.' );
+		lifex_relay_log( 'the Worker revoked this site; relaying stopped until a new key is saved in Forms > LifeX Relay.' );
 	} elseif ( 401 === $code && in_array( $error, array( 'bad_signature', 'unknown_site', 'timestamp_out_of_range' ), true ) ) {
 		lifex_relay_update_state( array( 'auth_error' => $error, 'auth_error_at' => time() ) );
 	}
@@ -911,11 +1142,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * Show config and send a heartbeat to test the connection.
 		 */
 		public function status() {
-			$state = lifex_relay_state();
+			$state    = lifex_relay_state();
+			$settings = lifex_relay_settings();
 			WP_CLI::log( 'Site:        ' . lifex_relay_site() );
-			WP_CLI::log( 'Worker URL:  ' . ( defined( 'LIFEX_RELAY_URL' ) ? LIFEX_RELAY_URL : '(not set)' ) );
-			WP_CLI::log( 'Key set:     ' . ( defined( 'LIFEX_RELAY_KEY' ) && LIFEX_RELAY_KEY ? 'yes' : 'no' ) );
-			WP_CLI::log( 'Environment: ' . ( function_exists( 'wp_get_environment_type' ) ? wp_get_environment_type() : 'unknown' ) . ( lifex_relay_is_production() ? '' : ' (relay off; set LIFEX_RELAY_FORCE to override)' ) );
+			WP_CLI::log( 'Worker URL:  ' . lifex_relay_url() );
+			WP_CLI::log( 'Key saved:   ' . ( lifex_relay_configured() ? 'yes, on ' . gmdate( 'Y-m-d H:i', (int) $settings['saved_at'] ) . ' UTC' : 'no' ) );
+			WP_CLI::log( 'Environment: ' . ( function_exists( 'wp_get_environment_type' ) ? wp_get_environment_type() : 'unknown' ) . ( $settings['any_env'] ? ' (relaying from any environment is on)' : '' ) );
 			WP_CLI::log( 'Spam tools:  ' . implode( ', ', lifex_relay_detect_tools() ) );
 			WP_CLI::log( 'Revoked:     ' . ( lifex_relay_is_revoked() ? 'yes, on ' . gmdate( 'Y-m-d H:i', (int) $state['revoked_at'] ) . ' UTC' : 'no' ) );
 			if ( ! empty( $state['auth_error'] ) ) {
@@ -925,9 +1157,27 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				WP_CLI::log( 'Unsent deletes: ' . count( $state['failed_deletes'] ) );
 			}
 			if ( ! lifex_relay_enabled() ) {
-				WP_CLI::error( 'Relay is off (missing constants, Gravity Forms inactive, non-production environment, or revoked).' );
+				WP_CLI::error( 'Relay is off. ' . lifex_relay_off_reason() );
 			}
 			lifex_relay_heartbeat() ? WP_CLI::success( 'Heartbeat accepted.' ) : WP_CLI::error( 'Heartbeat failed; see the PHP error log.' );
+		}
+
+		/**
+		 * Save the relay key, read from STDIN so it stays out of shell history, then test it.
+		 *
+		 * ## EXAMPLES
+		 *
+		 *     wp lifex-relay set-key < key.txt
+		 *
+		 * @subcommand set-key
+		 */
+		public function set_key() {
+			$error = lifex_relay_apply_key( (string) stream_get_contents( STDIN ) );
+			if ( $error ) {
+				WP_CLI::error( $error );
+			}
+			WP_CLI::log( 'Key saved for ' . lifex_relay_site() . '.' );
+			$this->status();
 		}
 
 		/**
