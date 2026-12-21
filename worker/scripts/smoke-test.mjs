@@ -111,6 +111,21 @@ r = await signed('/v1/status', KEY, { site: SITE, entry_id: 1, status: 'active',
 check('rescue reported', r.status === 200 && r.data?.rescued === true, JSON.stringify(r.data));
 r = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
 check('rescued entry keeps initial_status spam and gets rescued_at', r.data?.initial_status === 'spam' && r.data?.gf_status === 'active' && !!r.data?.rescued_at, JSON.stringify(r.data));
+check('rescue without notified_at leaves it empty', r.data?.notified_at == null, r.data?.notified_at);
+{
+  const sentAt = new Date().toISOString();
+  const n = await signed('/v1/status', KEY, { site: SITE, entry_id: 1, status: 'active', previous_status: 'active', notified_at: sentAt });
+  const after = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
+  check('notifications sent: notified_at recorded', n.status === 200 && after.data?.notified_at === sentAt, JSON.stringify(after.data?.notified_at));
+  const re = await signed('/v1/ingest', KEY, { site: SITE, entry: { ...entry(1, 'active', 'lead@gmail.com') } });
+  const kept = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
+  check('re-sending the entry keeps notified_at', re.status === 200 && kept.data?.notified_at === sentAt, JSON.stringify(kept.data?.notified_at));
+  const bad = await signed('/v1/status', KEY, { site: SITE, entry_id: 1, status: 'active', previous_status: 'active', notified_at: 'yesterday' });
+  const still = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
+  check('malformed notified_at ignored', bad.status === 200 && still.data?.notified_at === sentAt, JSON.stringify(still.data?.notified_at));
+  const unsent = await call('GET', `/v1/entries?site=${SITE}&rescued=1&notified=0`, { token: REVIEW });
+  check('filter: rescued but not notified excludes it', unsent.data?.total === 0, JSON.stringify(unsent.data?.total));
+}
 r = await call('GET', '/v1/findings?hours=24', { token: REVIEW });
 check('rescued entry leaves to_rescue', !r.data?.to_rescue?.some((e) => e.id === spamRow.id));
 

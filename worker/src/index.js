@@ -167,8 +167,8 @@ async function handleIngest({ site, body }, env) {
   await env.DB.prepare(
     `INSERT INTO entries
        (site, entry_id, form_id, form_title, submitted_at, received_at, updated_at, source_url, ip, user_agent,
-        email_domain, fields_json, notes_json, spam_tools, admin_url, initial_status, gf_status)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+        email_domain, fields_json, notes_json, spam_tools, admin_url, initial_status, gf_status, notified_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
      ON CONFLICT (site, entry_id) DO UPDATE SET
        form_id      = excluded.form_id,
        form_title   = excluded.form_title,
@@ -178,7 +178,8 @@ async function handleIngest({ site, body }, env) {
        fields_json  = excluded.fields_json,
        notes_json   = excluded.notes_json,
        admin_url    = excluded.admin_url,
-       gf_status    = excluded.gf_status`
+       gf_status    = excluded.gf_status,
+       notified_at  = COALESCE(excluded.notified_at, entries.notified_at)`
   )
     .bind(
       site,
@@ -197,6 +198,7 @@ async function handleIngest({ site, body }, env) {
       clip(str(e.admin_url), 1000),
       initial,
       status,
+      isoOrNull(e.notified_at),
     )
     .run();
 
@@ -214,10 +216,11 @@ async function handleStatus({ site, body }, env) {
   const rescued = previous === 'spam' && status === 'active';
   const res = await env.DB.prepare(
     `UPDATE entries SET gf_status = ?3, updated_at = ?4,
-            rescued_at = CASE WHEN ?5 = 1 THEN ?4 ELSE rescued_at END
+            rescued_at = CASE WHEN ?5 = 1 THEN ?4 ELSE rescued_at END,
+            notified_at = COALESCE(?6, notified_at)
      WHERE site = ?1 AND entry_id = ?2`
   )
-    .bind(site, entryId, status, now, rescued ? 1 : 0)
+    .bind(site, entryId, status, now, rescued ? 1 : 0, isoOrNull(body.notified_at))
     .run();
 
   await touchSite(env, site, now);
@@ -328,6 +331,9 @@ async function listEntries(url, env) {
   if (q.get('ip')) add('ip = ?', q.get('ip'));
   if (q.get('email_domain')) add('email_domain = ?', q.get('email_domain').toLowerCase());
   if (q.get('rescued') === '1') where.push('rescued_at IS NOT NULL');
+  // notified=0 with rescued=1 finds rescues whose notification emails were never sent
+  if (q.get('notified') === '1') where.push('notified_at IS NOT NULL');
+  if (q.get('notified') === '0') where.push('notified_at IS NULL');
   if (q.get('since')) add('submitted_at >= ?', String(q.get('since')));
   if (q.get('until')) add('submitted_at < ?', String(q.get('until')));
   if (q.get('q')) add('fields_json LIKE ?', `%${String(q.get('q')).slice(0, 100)}%`); // full scan: keep other filters on
@@ -447,6 +453,12 @@ async function summary(env) {
     by_status: byStatus.results,
     stale_sites: stale.results,
   });
+}
+
+/** An ISO 8601 UTC timestamp from a site, or null. */
+function isoOrNull(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(s) ? s : null;
 }
 
 function hydrate(row) {

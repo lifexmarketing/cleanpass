@@ -90,4 +90,43 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/lifex-gf-spam-relay.php` is still the v1 draft (spam only, master-key secrets). It gets updated in the next step to send every entry, report status changes with the previous status, and use `LIFEX_RELAY_KEY`.
+`wordpress/lifex-gf-spam-relay.php` (v2.0.0) is a regular plugin, not an mu-plugin. Upload it to `wp-content/plugins/`, activate it, and add to `wp-config.php`:
+
+```php
+define( 'LIFEX_RELAY_URL', 'https://lifex-gf-relay.lifex-marketing.workers.dev' );
+define( 'LIFEX_RELAY_KEY', '<key from step 3>' );
+```
+
+Optional: `LIFEX_RELAY_SITE` (override the host; it must match the name the key was issued for, without `www.`), `LIFEX_RELAY_FORCE` (relay on a non-production environment), `LIFEX_RELAY_RESEND_ON_RESCUE` (set `false` to skip sending notifications on Not Spam).
+
+What it does:
+
+| Event | Hook | Sent |
+|---|---|---|
+| New submission, spam or not | `gform_after_submission` | Whole entry to `/v1/ingest` |
+| Added or edited by code | `gform_post_add_entry`, `gform_post_update_entry` | Whole entry |
+| Edited on the entry page | `gform_after_update_entry` | Whole entry |
+| Spam, Not Spam, trash, restore | `gform_update_status` | `/v1/status` with the previous status; an entry the Worker hasn't seen is sent in full first |
+| Deleted permanently | `gform_delete_entry` | `/v1/status` with `deleted` |
+| Daily | WP-cron | Resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat |
+
+- Sends happen on `shutdown`, after the visitor's page is flushed (on PHP-FPM), with a 5-second timeout. Every handler catches its own errors.
+- Password, credit card, captcha, honeypot, and layout fields are never sent.
+- It only relays when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
+- On `403 site_revoked` it stops sending, logs it, and shows an admin notice until a different key is set. Repeated `401`s show a warning notice.
+- Not Spam still sends the form's submission notifications once, with an entry note, even before the Worker constants are set.
+
+### Rescue: two steps, one click
+
+A rescue is two things: marking the entry **Not Spam** on the site, and sending the form's **notification emails** the client missed. The plugin bundles them:
+
+- **Gravity Forms' own Not Spam** (single or bulk) does both: the status change triggers the notifications.
+- **Rescue page** `wp-admin/admin.php?page=lifex-relay-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. For an active entry the relay never sent emails for, it asks for confirmation first, since Gravity Forms already sent them if it was never spam. It needs the `gravityforms_edit_entries` capability.
+- **Entry box:** each Gravity Forms entry screen gets a "LifeX rescue" box showing both steps, with a link to the rescue page while anything is left.
+- **Dashboard:** the plugin reports when it sent the emails (`notified_at`), so the dashboard shows both steps per entry, links to the rescue page ("rescue on site"), and can filter for "rescued, emails not sent".
+
+Databases created before `notified_at` existed need `npm run db:migrate` once (production was migrated on 2026-12-21).
+
+WP-CLI: `wp lifex-relay status` (config and a test heartbeat), `wp lifex-relay sweep`, `wp lifex-relay send <entry_id>`.
+
+Known limit: an entry first sent by the daily sweep after it was already marked Not Spam is stored with `initial_status = active`, because the Worker only learns the status at that point.

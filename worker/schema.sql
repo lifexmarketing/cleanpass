@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS entries (
   initial_status  TEXT    NOT NULL,                 -- what the filters decided at submission: active | spam
   gf_status       TEXT    NOT NULL,                 -- live status on the site: active | spam | trash | deleted
   rescued_at      TEXT,                             -- set when someone clicks Not Spam on the site
+  notified_at     TEXT,                             -- when the relay plugin sent the form's notifications after a rescue
   -- Claude's verdict. Written once by the review job, then only read.
   verdict         TEXT    NOT NULL DEFAULT 'pending', -- pending | junk | lead | unsure
   verdict_reason  TEXT,
