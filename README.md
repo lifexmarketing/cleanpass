@@ -1,9 +1,9 @@
-# LifeX GF Relay (v2)
+# CleanPass (v2)
 
 Collects **every** Gravity Forms entry from every client site, spam or not, into one Cloudflare D1 database. Claude reviews each entry once and stores a verdict. People act on the verdicts from the dashboard or the daily findings.
 
 ```
-WP site (relay plugin) --signed POST--> Worker /v1/ingest  --> D1 (entries)
+WP site (CleanPass plugin) --signed POST--> Worker /v1/ingest  --> D1 (entries)
         |  status changes (spam, Not Spam, trash, delete) --> /v1/status
         |  daily sweep + heartbeat ------------------------> /v1/heartbeat
 MCP server / dashboard / review job --Bearer REVIEW_TOKEN--> /v1/queue, /v1/entries, /v1/findings, ...
@@ -28,7 +28,7 @@ Run from the `worker` folder on your own computer:
 ```bash
 npm install
 npx wrangler login                                          # LifeX Cloudflare account
-npx wrangler d1 create lifex-spam-review --location enam    # skip if already created
+npx wrangler d1 create cleanpass --location enam            # skip if already created
 # paste the database_id into wrangler.toml
 npm run db:init                                             # creates the tables in the remote D1
 openssl rand -hex 32 | npx wrangler secret put KEY_WRAP
@@ -39,19 +39,19 @@ npm run deploy
 
 **Before you pipe each value into Wrangler, save it in the LifeX password manager.** If you lose `KEY_WRAP`, every site key becomes unreadable and every site needs a new one. Rotating `ADMIN_TOKEN` or `REVIEW_TOKEN` only means updating whatever uses them.
 
-Check that it's up: `curl https://lifex-gf-relay.<account>.workers.dev/` returns `{"ok": true, ...}`.
+Check that it's up: `curl https://cleanpass.<account>.workers.dev/` returns `{"ok": true, ...}`.
 
 ## 2. Test it end to end
 
 The smoke test makes a throwaway site, sends signed entries, records verdicts, reports a rescue, and revokes the site:
 
 ```bash
-BASE=https://lifex-gf-relay.<account>.workers.dev ADMIN_TOKEN=... REVIEW_TOKEN=... npm test
+BASE=https://cleanpass.<account>.workers.dev ADMIN_TOKEN=... REVIEW_TOKEN=... npm test
 ```
 
 It leaves two test rows under a `smoke-<timestamp>.test` site. They're deleted by the 45-day purge, or right away with:
 ```bash
-npx wrangler d1 execute lifex-spam-review --remote --command "DELETE FROM entries WHERE site LIKE 'smoke-%.test'; DELETE FROM sites WHERE site LIKE 'smoke-%.test';"
+npx wrangler d1 execute cleanpass --remote --command "DELETE FROM entries WHERE site LIKE 'smoke-%.test'; DELETE FROM sites WHERE site LIKE 'smoke-%.test';"
 ```
 
 ## 3. Issue or revoke a site key
@@ -59,11 +59,11 @@ npx wrangler d1 execute lifex-spam-review --remote --command "DELETE FROM entrie
 ```bash
 # Issue (or replace) a key. The key is shown once.
 curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://lifex-gf-relay.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/key
+  https://cleanpass.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/key
 
 # Shut a site off
 curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
-  https://lifex-gf-relay.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/revoke
+  https://cleanpass.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/revoke
 ```
 
 Issuing a key again for a revoked site turns it back on with a new key.
@@ -90,17 +90,17 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/lifex-gf-spam-relay.php` (v2.1.0) is a regular plugin, not an mu-plugin. Upload it to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → LifeX Relay**, paste the site's key from step 3 (or from the LifeX MCP panel: Form relay → Relay sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.1.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
-- **Relay key:** write-only. The page never shows it again; paste a new key to replace it, or remove it. Deleting the plugin deletes the key.
+- **CleanPass key:** write-only. The page never shows it again; paste a new key to replace it, or remove it. Deleting the plugin deletes the key.
 - **Rescue emails:** send the form's notification emails when an entry is marked Not Spam (on by default).
-- **Environments:** also relay when `WP_ENVIRONMENT_TYPE` is not `production` (off by default).
+- **Environments:** also send when `WP_ENVIRONMENT_TYPE` is not `production` (off by default).
 
-The Worker address is built in. Saving a key also records the site's address (without `www.`), which is the name the site reports as. If the site's address later changes, as on a staging copy made from the live database, relaying pauses and the Plugins screen says why. A live site that moved needs a key issued for its new name.
+The Worker address is built in. Saving a key also records the site's address (without `www.`), which is the name the site reports as. If the site's address later changes, as on a staging copy made from the live database, sending pauses and the Plugins screen says why. A live site that moved needs a key issued for its new name.
 
-For many sites, `wp lifex-relay set-key < key.txt` saves a key from the command line; it reads STDIN so the key stays out of shell history.
+For many sites, `wp cleanpass set-key < key.txt` saves a key from the command line; it reads STDIN so the key stays out of shell history.
 
 What it does:
 
@@ -115,7 +115,7 @@ What it does:
 
 - Sends happen on `shutdown`, after the visitor's page is flushed (on PHP-FPM), with a 5-second timeout. Every handler catches its own errors.
 - Password, credit card, captcha, honeypot, and layout fields are never sent.
-- It only relays when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
+- It only sends when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
 - On `403 site_revoked` it stops sending, logs it, and shows an admin notice until a different key is set. Repeated `401`s show a warning notice.
 - Not Spam still sends the form's submission notifications once, with an entry note, even before the Worker constants are set.
 
@@ -124,12 +124,11 @@ What it does:
 A rescue is two things: marking the entry **Not Spam** on the site, and sending the form's **notification emails** the client missed. The plugin bundles them:
 
 - **Gravity Forms' own Not Spam** (single or bulk) does both: the status change triggers the notifications.
-- **Rescue page** `wp-admin/admin.php?page=lifex-relay-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. For an active entry the relay never sent emails for, it asks for confirmation first, since Gravity Forms already sent them if it was never spam. It needs the `gravityforms_edit_entries` capability.
+- **Rescue page** `wp-admin/admin.php?page=cleanpass-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. For an active entry CleanPass never sent emails for, it asks for confirmation first, since Gravity Forms already sent them if it was never spam. It needs the `gravityforms_edit_entries` capability.
 - **Entry box:** each Gravity Forms entry screen gets a "LifeX rescue" box showing both steps, with a link to the rescue page while anything is left.
 - **Dashboard:** the plugin reports when it sent the emails (`notified_at`), so the dashboard shows both steps per entry, links to the rescue page ("rescue on site"), and can filter for "rescued, emails not sent".
 
-Databases created before `notified_at` existed need `npm run db:migrate` once (production was migrated on 2026-12-21).
 
-WP-CLI: `wp lifex-relay status` (config and a test heartbeat), `wp lifex-relay sweep`, `wp lifex-relay send <entry_id>`.
+WP-CLI: `wp cleanpass status` (config and a test heartbeat), `wp cleanpass sweep`, `wp cleanpass send <entry_id>`.
 
 Known limit: an entry first sent by the daily sweep after it was already marked Not Spam is stored with `initial_status = active`, because the Worker only learns the status at that point.

@@ -1,4 +1,4 @@
--- LifeX GF Relay: D1 schema (v2: every entry, per-site keys)
+-- CleanPass: D1 schema (v2: every entry, per-site keys)
 
 -- Every Gravity Forms entry from every site, spam or not.
 CREATE TABLE IF NOT EXISTS entries (
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS entries (
   initial_status  TEXT    NOT NULL,                 -- what the filters decided at submission: active | spam
   gf_status       TEXT    NOT NULL,                 -- live status on the site: active | spam | trash | deleted
   rescued_at      TEXT,                             -- set when someone clicks Not Spam on the site
-  notified_at     TEXT,                             -- when the relay plugin sent the form's notifications after a rescue
+  notified_at     TEXT,                             -- when CleanPass plugin sent the form's notifications after a rescue
   -- Claude's verdict. Written once by the review job, then only read.
   verdict         TEXT    NOT NULL DEFAULT 'pending', -- pending | junk | lead | unsure
   verdict_reason  TEXT,
@@ -54,5 +54,5 @@ CREATE TABLE IF NOT EXISTS sites (
   spam_tools         TEXT,     -- JSON list of active anti-spam integrations
   entries_last_24h   INTEGER,  -- count reported by the site on its heartbeat
   spam_last_24h      INTEGER,
-  unrelayed          INTEGER   -- entries the site still could not deliver
+  unsent          INTEGER   -- entries the site still could not deliver
 );

@@ -1,16 +1,14 @@
 {
-  "name": "lifex-gf-relay",
+  "name": "cleanpass",
   "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "db:init": "wrangler d1 execute lifex-spam-review --remote --file=schema.sql",
-    "db:init:local": "wrangler d1 execute lifex-spam-review --local --file=schema.sql",
-    "test": "node scripts/smoke-test.mjs",
-    "db:migrate": "wrangler d1 execute lifex-spam-review --remote --file=migrations/0001_add_notified_at.sql",
-    "db:migrate:local": "wrangler d1 execute lifex-spam-review --local --file=migrations/0001_add_notified_at.sql"
+    "db:init": "wrangler d1 execute cleanpass --remote --file=schema.sql",
+    "db:init:local": "wrangler d1 execute cleanpass --local --file=schema.sql",
+    "test": "node scripts/smoke-test.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

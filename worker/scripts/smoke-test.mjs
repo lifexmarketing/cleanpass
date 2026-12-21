@@ -33,7 +33,7 @@ async function signed(path, key, data, { site = SITE, ts = Math.floor(Date.now()
   const sig = createHmac('sha256', key).update(`${ts}.${body}`).digest('hex');
   const res = await fetch(BASE + path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Relay-Site': site, 'X-Relay-Timestamp': String(ts), 'X-Relay-Signature': sig },
+    headers: { 'Content-Type': 'application/json', 'X-CleanPass-Site': site, 'X-CleanPass-Timestamp': String(ts), 'X-CleanPass-Signature': sig },
     body,
   });
   return { status: res.status, data: await res.json().catch(() => null) };
@@ -80,7 +80,7 @@ r = await signed('/v1/ingest', KEY, { site: SITE, entry: entry(2, 'active', 'bot
 check('re-sending the same entry is accepted', r.status === 200, JSON.stringify(r.data));
 r = await signed('/v1/status', KEY, { site: SITE, entry_id: 999, status: 'trash', previous_status: 'active' });
 check('status on an unknown entry returns unknown_entry', r.status === 404 && r.data?.error === 'unknown_entry', JSON.stringify(r.data));
-r = await signed('/v1/heartbeat', KEY, { site: SITE, plugin_version: '2.0.0', gf_version: '3.2.3.1', spam_tools: ['gf-akismet-addon'], entries_last_24h: 2, spam_last_24h: 1, unrelayed: 0 });
+r = await signed('/v1/heartbeat', KEY, { site: SITE, plugin_version: '2.0.0', gf_version: '3.2.3.1', spam_tools: ['gf-akismet-addon'], entries_last_24h: 2, spam_last_24h: 1, unsent: 0 });
 check('heartbeat accepted', r.status === 200, JSON.stringify(r.data));
 
 // 3. Review: queue, verdicts, findings

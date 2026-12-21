@@ -1,10 +1,10 @@
 /**
- * LifeX GF Relay: Cloudflare Worker + D1  (v2)
+ * CleanPass: Cloudflare Worker + D1  (v2)
  *
  * Every Gravity Forms entry from every client site, spam or not, lands in one D1 table.
  * Claude's verdict on each entry is written once by the review job and only read after that.
  *
- * Signed endpoints (called by the WordPress relay plugin; HMAC with the site's own key):
+ * Signed endpoints (called by the CleanPass WordPress plugin; HMAC with the site's own key):
  *   POST /v1/ingest      store or refresh one entry (any status)
  *   POST /v1/status      an entry changed status on the site (spam, Not Spam, trash, restore, delete)
  *   POST /v1/heartbeat   daily health report from a site
@@ -61,7 +61,7 @@ async function route(request, env) {
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const method = request.method;
 
-  if (path === '/' && method === 'GET') return json({ ok: true, service: 'lifex-gf-relay', version: 2 });
+  if (path === '/' && method === 'GET') return json({ ok: true, service: 'cleanpass', version: 2 });
 
   // Signed, site-originated calls
   if (method === 'POST' && path === '/v1/ingest') return handleIngest(await verifySigned(request, env), env);
@@ -98,9 +98,9 @@ async function route(request, env) {
 async function verifySigned(request, env) {
   if (!env.KEY_WRAP) throw new HttpError(500, 'key_wrap_not_configured');
 
-  const site = normalizeSite(request.headers.get('X-Relay-Site') || '');
-  const ts = request.headers.get('X-Relay-Timestamp') || '';
-  const sig = (request.headers.get('X-Relay-Signature') || '').toLowerCase();
+  const site = normalizeSite(request.headers.get('X-CleanPass-Site') || '');
+  const ts = request.headers.get('X-CleanPass-Timestamp') || '';
+  const sig = (request.headers.get('X-CleanPass-Signature') || '').toLowerCase();
   if (!site || !/^\d{9,11}$/.test(ts) || !/^[0-9a-f]{64}$/.test(sig)) {
     throw new HttpError(401, 'missing_or_malformed_signature');
   }
@@ -234,7 +234,7 @@ async function handleHeartbeat({ site, body }, env) {
   const now = new Date().toISOString();
   await env.DB.prepare(
     `UPDATE sites SET last_seen_at = ?2, last_heartbeat_at = ?2, plugin_version = ?3, gf_version = ?4,
-            spam_tools = ?5, entries_last_24h = ?6, spam_last_24h = ?7, unrelayed = ?8,
+            spam_tools = ?5, entries_last_24h = ?6, spam_last_24h = ?7, unsent = ?8,
             first_seen_at = COALESCE(first_seen_at, ?2)
      WHERE site = ?1`
   )
@@ -246,7 +246,7 @@ async function handleHeartbeat({ site, body }, env) {
       JSON.stringify(Array.isArray(body.spam_tools) ? body.spam_tools.slice(0, 10).map((t) => clip(String(t), 50)) : []),
       toNonNegInt(body.entries_last_24h),
       toNonNegInt(body.spam_last_24h),
-      toNonNegInt(body.unrelayed),
+      toNonNegInt(body.unsent),
     )
     .run();
   return json({ ok: true });
@@ -276,7 +276,7 @@ async function issueKey(site, env) {
     ok: true,
     site,
     key,
-    note: 'Paste this into Forms > LifeX Relay on the site now. It is not shown again; issuing another key replaces it.',
+    note: 'Paste this into Forms > CleanPass on the site now. It is not shown again; issuing another key replaces it.',
   });
 }
 
@@ -421,7 +421,7 @@ async function listSites(env) {
   const cutoff = new Date(Date.now() - staleHours * 3600 * 1000).toISOString();
   const { results } = await env.DB.prepare(
     `SELECT site, key_created_at, revoked_at, first_seen_at, last_seen_at, last_heartbeat_at, plugin_version,
-            gf_version, spam_tools, entries_last_24h, spam_last_24h, unrelayed,
+            gf_version, spam_tools, entries_last_24h, spam_last_24h, unsent,
             key_enc IS NOT NULL AS has_key
      FROM sites ORDER BY site`
   ).all();
