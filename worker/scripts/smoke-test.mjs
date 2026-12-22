@@ -93,6 +93,7 @@ check('initial_status recorded', spamRow?.initial_status === 'spam' && passRow?.
 check('email_domain extracted', spamRow?.email_domain === 'gmail.com', spamRow?.email_domain);
 
 r = await call('GET', '/v1/queue?limit=200', { token: REVIEW });
+check('insights answers, for reviewers only', (await call('GET', '/v1/insights', { token: REVIEW })).data?.setups?.length > 0 && (await call('GET', '/v1/insights')).status === 401);
 check('queue includes both pending entries', [spamRow?.id, passRow?.id].every((id) => r.data?.entries?.some((e) => e.id === id)));
 
 r = await call('PATCH', `/v1/entries/${spamRow.id}`, { token: REVIEW, body: { verdict: 'lead', reason: 'Real quote request', by: 'smoke-test' } });

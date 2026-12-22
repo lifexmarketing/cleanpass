@@ -23,6 +23,7 @@
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
  *   GET   /v1/summary            counts for a quick glance, and whether the review is running
+ *   GET   /v1/insights           how well each spam filter tells leads from junk
  *   POST  /v1/review/test        what Claude would say about a made-up entry; nothing is stored
  *
  * Secrets:  KEY_WRAP (encrypts site keys at rest), ADMIN_TOKEN, REVIEW_TOKEN, ANTHROPIC_API_KEY
@@ -31,6 +32,7 @@
 
 import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
 import { cleanUp, NEEDS, ERASE } from './cleanup.js';
+import { caughtBy, insights } from './insights.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -96,6 +98,7 @@ async function route(request, env) {
     if (method === 'GET' && path === '/v1/findings') return findings(url, env);
     if (method === 'GET' && path === '/v1/sites') return listSites(env);
     if (method === 'GET' && path === '/v1/summary') return summary(env);
+    if (method === 'GET' && path === '/v1/insights') return json(await insights(env));
     if (method === 'POST' && path === '/v1/review/test') return testReview(request, env);
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
@@ -192,8 +195,8 @@ async function handleIngest({ site, body }, env) {
   await env.DB.prepare(
     `INSERT INTO entries
        (site, entry_id, form_id, form_title, submitted_at, received_at, updated_at, source_url, ip, from_ad,
-        email_domain, fields_json, notes_json, spam_tools, admin_url, initial_status, gf_status, notified_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+        email_domain, fields_json, notes_json, spam_tools, admin_url, initial_status, gf_status, notified_at, caught_by)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
      ON CONFLICT (site, entry_id) DO UPDATE SET
        form_id      = excluded.form_id,
        form_title   = excluded.form_title,
@@ -206,7 +209,8 @@ async function handleIngest({ site, body }, env) {
        admin_url    = excluded.admin_url,
        initial_status = CASE WHEN ?18 = 1 THEN excluded.initial_status ELSE entries.initial_status END,
        gf_status    = excluded.gf_status,
-       notified_at  = COALESCE(excluded.notified_at, entries.notified_at)
+       notified_at  = COALESCE(excluded.notified_at, entries.notified_at),
+       caught_by    = COALESCE(excluded.caught_by, entries.caught_by)
      WHERE entries.gf_status != 'deleted'`
   )
     .bind(
@@ -228,6 +232,7 @@ async function handleIngest({ site, body }, env) {
       status,
       isoOrNull(e.notified_at),
       known ? 1 : 0,
+      caughtBy(notes),
     )
     .run();
 

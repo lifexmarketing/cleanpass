@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS entries (
   fields_json     TEXT    NOT NULL DEFAULT '[]',    -- [{label, type, value, place?}]
   notes_json      TEXT    NOT NULL DEFAULT '[]',    -- GF entry notes (shows which tool flagged it)
   spam_tools      TEXT,                             -- JSON list of anti-spam tools active on the site at submission
+  caught_by       TEXT,                             -- JSON list of filters whose notes say they flagged it; outlives the notes
   admin_url       TEXT,                             -- deep link to the entry in wp-admin
   initial_status  TEXT    NOT NULL,                 -- what the filters decided at submission: active | spam
   gf_status       TEXT    NOT NULL,                 -- live status on the site: active | spam | trash | deleted (contents erased)

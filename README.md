@@ -121,6 +121,8 @@ WordPress keeps every entry in full, so CleanPass keeps less: no hidden or track
 
 When an entry is permanently deleted on the site, its contents, IP address and Claude's reason are erased here at once. The site, form, dates, statuses and verdict stay for counting. D1's own point-in-time backups (Time Travel) can still hold erased data until they expire.
 
+The filters that caught an entry (`caught_by`, read from their notes) are also kept, so the panel's Insights page (`GET /v1/insights`, `worker/src/insights.js`) can compare filters after the notes are erased.
+
 A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 - **Settled entries** lose their contents and Claude's reason `SETTLED_DAYS` (7) after the last thing that happened to them. Settled means Claude has reviewed it and nobody is being asked about it: Claude and the site agree, or a person decided. The site, form, dates, statuses, verdict and WordPress link stay. An entry edited on the site after that is sent again, and erased again 7 days later.
