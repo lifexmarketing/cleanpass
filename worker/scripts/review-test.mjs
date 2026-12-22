@@ -51,7 +51,7 @@ const signed = async (path, data) => {
 };
 const add = (id, message, status = 'spam') => signed('/v1/ingest', { site: SITE, entry: {
   entry_id: id, form_id: 1, form_title: 'Contact', status, submitted_at: new Date().toISOString(), source_url: `https://${SITE}/`, ip: '203.0.113.9',
-  fields: [{ label: 'Message', type: 'textarea', value: message }],
+  fields: [{ label: 'Name', type: 'name', value: 'Dana Whitfield' }, { label: 'Email', type: 'email', value: 'dana@private.test' }, { label: 'Phone', type: 'phone', value: '585-234-5678' }, { label: 'Message', type: 'textarea', value: message }],
   notes: [{ type: 'user', text: 'Reason: headless browser', by: 'Filter', date: '2026-01-01 00:00:00' }, { type: 'notification', text: 'Sent to owner@client.test', by: 'GF', date: '2026-01-01 00:00:00' }] } });
 const run = async () => { await fetch(`${BASE}/__scheduled?cron=*/5+*+*+*+*`); };
 const summary = async () => (await call('GET', '/v1/summary', REVIEW)).data;
@@ -92,7 +92,9 @@ check('unusable answers count an attempt and stay waiting', [3, 4, 5, 6].every((
 check('deleted entry was never sent', !seen.some((x) => x.text.includes('Deleted before review')));
 const sent = seen.find((x) => x.text.includes('Quote for a deck'));
 check('sends the filter note, not the IP or the emailed address', sent.text.includes('headless browser') && !sent.text.includes('203.0.113.9') && !sent.text.includes('owner@client.test'), sent.text);
-check('sends how often the address repeats', /"entries": 7/.test(sent.text), sent.text);
+check('sends facts about contact details, not the details', !sent.text.includes('dana@') && !sent.text.includes('234-5678') && sent.text.includes('private.test') && sent.text.includes('"area_code": "585"') && sent.text.includes('Dana Whitfield'), sent.text);
+check('tells Claude what was withheld', JSON.stringify(sent.body.system).includes('What was withheld'));
+check('sends how often the address repeats, not counting the deleted entry', /"entries": 6/.test(sent.text), sent.text);
 check('uses structured output and the key', sent.body.output_config.format.type === 'json_schema' && sent.key === 'Bearer fake');
 
 for (const id of [8, 9]) { await add(id, 'Another real question'); await runAndWait(); }

@@ -9,6 +9,7 @@
     "db:init": "wrangler d1 execute cleanpass --remote --file=schema.sql",
     "db:init:local": "wrangler d1 execute cleanpass --local --file=schema.sql",
     "test": "node scripts/smoke-test.mjs",
+    "test:trim": "node scripts/trim-test.mjs",
     "test:review": "node scripts/review-test.mjs"
   },
   "devDependencies": {

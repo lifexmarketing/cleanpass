@@ -10,16 +10,17 @@ CREATE TABLE IF NOT EXISTS entries (
   submitted_at    TEXT,                             -- GF date_created (UTC, ISO 8601)
   received_at     TEXT    NOT NULL,                 -- when the Worker first stored it (UTC)
   updated_at      TEXT    NOT NULL,                 -- last ingest or status change (UTC)
-  source_url      TEXT,
+  source_url      TEXT,                             -- without its query string
+  from_ad         INTEGER NOT NULL DEFAULT 0,       -- 1 when an ad click brought them; the click ID isn't kept
   ip              TEXT,
-  user_agent      TEXT,
+  user_agent      TEXT,                             -- no longer collected
   email_domain    TEXT,                             -- domain of the first email field, for grouping
-  fields_json     TEXT    NOT NULL DEFAULT '[]',    -- [{label, type, value}]
+  fields_json     TEXT    NOT NULL DEFAULT '[]',    -- [{label, type, value, place?}]
   notes_json      TEXT    NOT NULL DEFAULT '[]',    -- GF entry notes (shows which tool flagged it)
   spam_tools      TEXT,                             -- JSON list of anti-spam tools active on the site at submission
   admin_url       TEXT,                             -- deep link to the entry in wp-admin
   initial_status  TEXT    NOT NULL,                 -- what the filters decided at submission: active | spam
-  gf_status       TEXT    NOT NULL,                 -- live status on the site: active | spam | trash | deleted
+  gf_status       TEXT    NOT NULL,                 -- live status on the site: active | spam | trash | deleted (contents erased)
   rescued_at      TEXT,                             -- set when someone clicks Not Spam on the site
   notified_at     TEXT,                             -- when CleanPass plugin sent the form's notifications after a rescue
   -- Claude's verdict. Written once by the review job, then only read.

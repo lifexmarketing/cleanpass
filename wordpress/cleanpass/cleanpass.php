@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.3.0
+ * Version:     2.4.0
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -29,7 +29,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.3.0' );
+define( 'CLEANPASS_VERSION', '2.4.0' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -43,7 +43,12 @@ define( 'CLEANPASS_TIMEOUT', 5 );
 
 /** Field types that never leave the site. */
 function cleanpass_blocked_types() {
-	return array( 'password', 'creditcard', 'stripe_creditcard', 'square_creditcard', 'paypal_creditcard', 'captcha', 'honeypot', 'html', 'section', 'page' );
+	return array( 'password', 'creditcard', 'stripe_creditcard', 'square_creditcard', 'paypal_creditcard', 'captcha', 'honeypot', 'html', 'section', 'page', 'hidden', 'fileupload', 'post_image', 'signature' );
+}
+
+/** Ad platforms' click IDs. Only whether there was one is sent, never the ID. */
+function cleanpass_ad_params() {
+	return array( 'gclid', 'gbraid', 'wbraid', 'msclkid' );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1141,26 +1146,51 @@ function cleanpass_send_status( $entry_id, $status, $previous ) {
 function cleanpass_build_payload( $entry, $form ) {
 	$fields  = array();
 	$blocked = cleanpass_blocked_types();
+	$url     = (string) rgar( $entry, 'source_url' );
+	$from_ad = (bool) preg_match( '/[?&](' . implode( '|', cleanpass_ad_params() ) . ')=[^&#]/i', $url );
 
 	foreach ( $form['fields'] as $field ) {
-		if ( in_array( $field->type, $blocked, true ) || ! empty( $field->displayOnly ) ) {
+		$label = $field->adminLabel ? $field->adminLabel : $field->label;
+		$is_ad = false;
+		foreach ( array( $label, $field->label, isset( $field->inputName ) ? $field->inputName : '' ) as $name ) {
+			$is_ad = $is_ad || in_array( strtolower( trim( (string) $name ) ), cleanpass_ad_params(), true );
+		}
+		if ( $is_ad ) {
+			$from_ad = $from_ad || '' !== trim( (string) rgar( $entry, (string) $field->id ) );
 			continue;
 		}
-		$label = $field->adminLabel ? $field->adminLabel : $field->label;
+		// Fields visitors never see hold tracking and office notes, not anything they wrote.
+		$unseen = isset( $field->visibility ) && in_array( $field->visibility, array( 'hidden', 'administrative' ), true );
+		if ( $unseen || in_array( $field->type, $blocked, true ) || ! empty( $field->displayOnly ) ) {
+			continue;
+		}
 		$value = cleanpass_field_value( $field, $entry );
 		if ( '' === $value ) {
 			continue;
 		}
-		$fields[] = array(
+		$item = array(
 			'label' => wp_strip_all_tags( (string) $label ),
 			'type'  => (string) $field->type,
 			'value' => $value,
 		);
+		if ( 'address' === $field->type ) {
+			// The parts by name, so the review can use the town without the street.
+			$item['place'] = array(
+				'street'  => '' !== trim( (string) rgar( $entry, $field->id . '.1' ) ),
+				'town'    => trim( (string) rgar( $entry, $field->id . '.3' ) ),
+				'state'   => trim( (string) rgar( $entry, $field->id . '.4' ) ),
+				'country' => trim( (string) rgar( $entry, $field->id . '.6' ) ),
+			);
+		}
+		$fields[] = $item;
 	}
 
 	$notes = array();
 	if ( method_exists( 'GFFormsModel', 'get_lead_notes' ) ) {
 		foreach ( (array) GFFormsModel::get_lead_notes( $entry['id'] ) as $note ) {
+			if ( isset( $note->note_type ) && 'notification' === $note->note_type ) {
+				continue; // only lists who was emailed
+			}
 			$notes[] = array(
 				'by'   => isset( $note->user_name ) ? $note->user_name : '',
 				'type' => isset( $note->note_type ) ? $note->note_type : '',
@@ -1178,9 +1208,9 @@ function cleanpass_build_payload( $entry, $form ) {
 		'status'       => rgar( $entry, 'status' ) ? rgar( $entry, 'status' ) : 'active',
 		'initial_status' => cleanpass_first_status( $entry ), // null: the Worker goes by the current status
 		'submitted_at' => $created ? str_replace( ' ', 'T', $created ) . 'Z' : '',
-		'source_url'   => rgar( $entry, 'source_url' ),
+		'source_url'   => (string) preg_replace( '/[?#].*$/s', '', $url ), // the rest is mostly tracking
+		'from_ad'      => $from_ad,
 		'ip'           => rgar( $entry, 'ip' ),
-		'user_agent'   => rgar( $entry, 'user_agent' ),
 		'admin_url'    => admin_url( sprintf( 'admin.php?page=gf_entries&view=entry&id=%d&lid=%d', $entry['form_id'], $entry['id'] ) ),
 		'spam_tools'   => cleanpass_detect_tools(),
 		'fields'       => $fields,

@@ -30,6 +30,7 @@
  */
 
 import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
+import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_CLOCK_SKEW_SECONDS = 300;
@@ -166,30 +167,38 @@ async function handleIngest({ site, body }, env) {
   const known = e.initial_status === 'spam' || e.initial_status === 'active';
   const initial = known ? e.initial_status : status === 'spam' ? 'spam' : 'active';
 
-  const fields = Array.isArray(e.fields)
+  const sent = Array.isArray(e.fields)
     ? e.fields.slice(0, MAX_FIELDS).map((f) => ({
         label: clip(String(f && f.label != null ? f.label : ''), 200),
         type: clip(String((f && f.type) || ''), 40),
         value: clip(String(f && f.value != null ? f.value : ''), MAX_FIELD_VALUE),
+        ...(f && f.place && typeof f.place === 'object' ? { place: {
+          street: !!f.place.street,
+          town: clip(str(f.place.town), 100),
+          state: clip(str(f.place.state), 100),
+          country: clip(str(f.place.country), 100),
+        } } : {}),
       }))
     : [];
+  // Older plugins send more than CleanPass keeps.
+  const fields = sent.filter(keepField);
   const notes = Array.isArray(e.notes)
     ? e.notes.slice(0, MAX_NOTES).map((n) => ({
         by: clip(String((n && n.by) || ''), 100),
         type: clip(String((n && n.type) || ''), 50),
         date: clip(String((n && n.date) || ''), 40),
         text: clip(String((n && n.text) || ''), 1000),
-      }))
+      })).filter(keepNote)
     : [];
   const tools = Array.isArray(e.spam_tools) ? e.spam_tools.slice(0, 10).map((t) => clip(String(t), 50)) : [];
 
   const now = new Date().toISOString();
   // A guessed initial_status is set on first insert only, so a later rescue never rewrites what the filter
   // decided. One the site states outright replaces an earlier guess.
-  // Re-sends refresh the data but never touch a verdict.
+  // Re-sends refresh the data but never touch a verdict, and one that arrives late can't refill a deleted entry.
   await env.DB.prepare(
     `INSERT INTO entries
-       (site, entry_id, form_id, form_title, submitted_at, received_at, updated_at, source_url, ip, user_agent,
+       (site, entry_id, form_id, form_title, submitted_at, received_at, updated_at, source_url, ip, from_ad,
         email_domain, fields_json, notes_json, spam_tools, admin_url, initial_status, gf_status, notified_at)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
      ON CONFLICT (site, entry_id) DO UPDATE SET
@@ -197,13 +206,15 @@ async function handleIngest({ site, body }, env) {
        form_title   = excluded.form_title,
        updated_at   = excluded.updated_at,
        source_url   = excluded.source_url,
+       from_ad      = excluded.from_ad,
        email_domain = excluded.email_domain,
        fields_json  = excluded.fields_json,
        notes_json   = excluded.notes_json,
        admin_url    = excluded.admin_url,
        initial_status = CASE WHEN ?18 = 1 THEN excluded.initial_status ELSE entries.initial_status END,
        gf_status    = excluded.gf_status,
-       notified_at  = COALESCE(excluded.notified_at, entries.notified_at)`
+       notified_at  = COALESCE(excluded.notified_at, entries.notified_at)
+     WHERE entries.gf_status != 'deleted'`
   )
     .bind(
       site,
@@ -212,9 +223,9 @@ async function handleIngest({ site, body }, env) {
       clip(str(e.form_title), 300),
       clip(str(e.submitted_at), 40),
       now,
-      clip(str(e.source_url), 2000),
+      clip(pageOnly(str(e.source_url)), 2000),
       clip(str(e.ip), 64),
-      clip(str(e.user_agent), 500),
+      fromAd(e, sent) ? 1 : 0,
       emailDomain(fields),
       JSON.stringify(fields),
       JSON.stringify(notes),
@@ -243,10 +254,19 @@ async function handleStatus({ site, body }, env) {
     `UPDATE entries SET gf_status = ?3, updated_at = ?4,
             rescued_at = CASE WHEN ?5 = 1 THEN ?4 ELSE rescued_at END,
             notified_at = COALESCE(?6, notified_at)
-     WHERE site = ?1 AND entry_id = ?2`
+     WHERE site = ?1 AND entry_id = ?2 AND (gf_status != 'deleted' OR ?3 = 'deleted')`
   )
     .bind(site, entryId, status, now, rescued ? 1 : 0, isoOrNull(body.notified_at))
     .run();
+
+  // The site no longer has it, so its contents go too. What's left is only good for counting.
+  if (status === 'deleted') {
+    await env.DB.prepare(
+      `UPDATE entries SET fields_json = '[]', notes_json = '[]', source_url = NULL, ip = NULL, user_agent = NULL,
+              email_domain = NULL, verdict_reason = NULL
+       WHERE site = ?1 AND entry_id = ?2`
+    ).bind(site, entryId).run();
+  }
 
   await touchSite(env, site, now);
   const changed = res.meta ? res.meta.changes : 0;

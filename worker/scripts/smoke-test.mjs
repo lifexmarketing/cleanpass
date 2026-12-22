@@ -178,6 +178,29 @@ check('rescued entry leaves to_rescue', !r.data?.to_rescue?.some((e) => e.id ===
   check('re-sending the entry keeps the decision', !(await needs('rescue')).includes(spamRow.id));
 }
 
+// 4c. Only what's needed is kept, even from an older plugin, and a deleted entry is erased
+{
+  const old = { ...entry(80, 'spam', 'trim@gmail.com'), source_url: `https://${SITE}/contact/?utm_source=x&gclid=CLICKID#top`, user_agent: 'UA-STRING' };
+  old.fields = [...old.fields, { label: 'gclid', type: 'hidden', value: 'CLICKID' }, { label: 'Plan', type: 'fileupload', value: 'https://x/plan.pdf' },
+    { label: 'Address', type: 'address', value: '1 Elm, Webster', place: { street: 'yes', town: 'Webster', state: 'NY', extra: 'x' } }];
+  old.notes = [{ type: 'notification', text: 'Sent to owner@client.test', by: 'GF', date: '' }, { type: 'user', text: 'Flagged', by: 'Filter', date: '' }];
+  const get = async () => (await call('GET', `/v1/entries?site=${SITE}&limit=200`, { token: REVIEW })).data.entries.find((e) => e.entry_id === 80);
+  await signed('/v1/ingest', KEY, { site: SITE, entry: old });
+  let e = await get();
+  check('extras are dropped', !/CLICKID|UA-STRING|plan\.pdf|owner@client|utm_/.test(JSON.stringify(e)), JSON.stringify(e));
+  check('what matters is kept', e.source_url === `https://${SITE}/contact/` && e.from_ad === 1 && e.notes.length === 1 && e.fields.length === 4 && !!e.ip);
+  check('address parts are stored cleanly', JSON.stringify(e.fields[3].place) === JSON.stringify({ street: true, town: 'Webster', state: 'NY', country: null }), JSON.stringify(e.fields[3]));
+  await call('PATCH', `/v1/entries/${e.id}`, { token: REVIEW, body: { verdict: 'lead', reason: 'Wants a deck', by: 'test' } });
+  await signed('/v1/status', KEY, { site: SITE, entry_id: 80, status: 'deleted', previous_status: 'spam' });
+  e = await get();
+  const gone = (x) => !x.fields.length && !x.notes.length && !x.ip && !x.source_url && !x.email_domain && !x.verdict_reason;
+  check('deleting erases the contents, keeps the verdict', gone(e) && e.gf_status === 'deleted' && e.verdict === 'lead' && !!e.submitted_at, JSON.stringify(e));
+  const late = await signed('/v1/ingest', KEY, { site: SITE, entry: old });
+  await signed('/v1/status', KEY, { site: SITE, entry_id: 80, status: 'active', previous_status: 'spam' });
+  e = await get();
+  check('a late resend cannot bring it back', late.status === 200 && gone(e) && e.gf_status === 'deleted', JSON.stringify(e));
+}
+
 // 5. Sites and revocation
 r = await call('GET', '/v1/sites', { token: REVIEW });
 const s = r.data?.sites?.find((x) => x.site === SITE);

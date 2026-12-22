@@ -91,7 +91,7 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 `worker/src/review.js` runs every 5 minutes and reviews up to `REVIEW_BATCH` (10) waiting entries, oldest first. Each gets one verdict and a one-line reason, and is never reviewed again. Claude only writes the verdict: it can't change an entry on a site or email anyone.
 
 - **When Claude disagrees with the filter**, the dashboard asks a person: either a possible lead is in spam, or an entry that got through looks like junk. They change it on the site or leave it as it is. Claude never challenges an entry a person rescued. Emails that already went out can't be taken back.
-- **Sent to the Claude API:** the site, form, page, time, every submitted field, the filter's decision and notes, and how often the same IP address appeared in the last 7 days. The IP address itself, the browser details and notes about sent emails are not sent. Entries deleted on the site are skipped.
+- **Sent to the Claude API:** the site, form, page, time, name, message and other answers, the filter's decision and notes, whether an ad brought them, and how often the same IP address appeared in the last 7 days. Contact details are described, not sent: the email's domain and whether it fits the name, the phone's area code and whether it looks valid, the address's town and state. Emails, phone numbers and IP addresses inside the message or notes are masked. A street address typed into a message is not caught. The rules are in `worker/src/trim.js`. Entries deleted on the site are skipped.
 - **Model:** `REVIEW_MODEL` in `wrangler.toml`.
 - **When it stops** (no key, no credit, an outage), entries keep waiting, the dashboard says why, and it picks up again by itself.
 - **When Claude gives no usable answer** three times, the entry becomes `unsure`, so a person sees it.
@@ -104,16 +104,28 @@ An existing database needs these once each, before deploying:
 npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN review_attempts INTEGER NOT NULL DEFAULT 0"
 # Before plugin 2.3's review decisions:
 npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN settled_status TEXT; ALTER TABLE entries ADD COLUMN settled_by TEXT; ALTER TABLE entries ADD COLUMN settled_at TEXT"
+# Before plugin 2.4's trimming:
+npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN from_ad INTEGER NOT NULL DEFAULT 0"
 npm run db:init   # adds the new review_state table; existing tables are left as they are
 ```
 
+Then, after deploying, trim what older plugins already sent (once, can't be undone):
+
+```bash
+npx wrangler d1 execute cleanpass --remote --file trim-stored.sql
+```
+
 ## 6. Retention
+
+WordPress keeps every entry in full, so CleanPass keeps less: no hidden or tracking fields, uploads, signatures, browser details, page query strings or notes about sent emails. The Worker drops them even if an older plugin sends them.
+
+When an entry is permanently deleted on the site, its contents, IP address and Claude's reason are erased here at once. The site, form, dates, statuses and verdict stay for counting. D1's own point-in-time backups (Time Travel) can still hold erased data until they expire.
 
 A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by default), verdicts included.
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.3.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.4.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -137,7 +149,7 @@ What it does:
 | Key accepted, then daily | WP-cron | Sends or resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat |
 
 - Sends happen on `shutdown`, after the visitor's page is flushed (on PHP-FPM), with a 5-second timeout. Every handler catches its own errors.
-- Password, credit card, captcha, honeypot, and layout fields are never sent.
+- Password, credit card, captcha, honeypot, layout, hidden, file upload and signature fields are never sent, nor are ad click IDs, browser details, page query strings or notes about sent emails.
 - It only sends when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
 - On `403 site_revoked` it stops sending, logs it, and shows an admin notice until a different key is set. Repeated `401`s show a warning notice.
 - Not Spam sends the form's submission notifications once, with an entry note, even before a key is saved. It sends nothing if they already went out at submission: the plugin records whether the filter caught each new entry (`cleanpass_first_status`), and for older entries looks for Gravity Forms' own email notes.
