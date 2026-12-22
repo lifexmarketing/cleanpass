@@ -8,9 +8,13 @@
     "deploy": "wrangler deploy",
     "db:init": "wrangler d1 execute cleanpass --remote --file=schema.sql",
     "db:init:local": "wrangler d1 execute cleanpass --local --file=schema.sql",
-    "test": "node scripts/smoke-test.mjs"
+    "test": "node scripts/smoke-test.mjs",
+    "test:review": "node scripts/review-test.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.24.0"
   }
 }

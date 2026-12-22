@@ -34,6 +34,7 @@ npm run db:init                                             # creates the tables
 openssl rand -hex 32 | npx wrangler secret put KEY_WRAP
 openssl rand -hex 32 | npx wrangler secret put ADMIN_TOKEN
 openssl rand -hex 32 | npx wrangler secret put REVIEW_TOKEN
+npx wrangler secret put ANTHROPIC_API_KEY   # paste a key from the Claude Console
 npm run deploy
 ```
 
@@ -84,7 +85,25 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 
 `q` text search scans every row, so pair it with a `site` or date filter.
 
-## 5. Retention
+## 5. Claude's review
+
+`worker/src/review.js` runs every 5 minutes and reviews up to `REVIEW_BATCH` (10) waiting entries, oldest first. Each gets one verdict and a one-line reason, and is never reviewed again. Claude only writes the verdict: it can't change an entry on a site or email anyone.
+
+- **Sent to the Claude API:** the site, form, page, time, every submitted field, the filter's decision and notes, and how often the same IP address appeared in the last 7 days. The IP address itself, the browser details and notes about sent emails are not sent. Entries deleted on the site are skipped.
+- **Model:** `REVIEW_MODEL` in `wrangler.toml`.
+- **When it stops** (no key, no credit, an outage), entries keep waiting, the dashboard says why, and it picks up again by itself.
+- **When Claude gives no usable answer** three times, the entry becomes `unsure`, so a person sees it.
+- **Try the judgement** on a made-up entry with `POST /v1/review/test` and `{"entry":{"site":"...","form_title":"...","initial_status":"spam","fields":[{"label":"Message","type":"textarea","value":"..."}]}}`. Nothing is stored.
+- **Test it** without a real key: see the top of `worker/scripts/review-test.mjs`.
+
+An existing database needs this once, before deploying:
+
+```bash
+npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN review_attempts INTEGER NOT NULL DEFAULT 0"
+npm run db:init   # adds the new review_state table; existing tables are left as they are
+```
+
+## 6. Retention
 
 A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by default), verdicts included.
 

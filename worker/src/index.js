@@ -2,7 +2,8 @@
  * CleanPass: Cloudflare Worker + D1  (v2)
  *
  * Every Gravity Forms entry from every client site, spam or not, lands in one D1 table.
- * Claude's verdict on each entry is written once by the review job and only read after that.
+ * Claude's verdict on each entry is written once by the review job (review.js, every few minutes)
+ * and only read after that.
  *
  * Signed endpoints (called by the CleanPass WordPress plugin; HMAC with the site's own key):
  *   POST /v1/ingest      store or refresh one entry (any status)
@@ -20,11 +21,14 @@
  *   PATCH /v1/entries/:id        record a verdict (once; a second write needs "override": true)
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
- *   GET   /v1/summary            counts for a quick glance
+ *   GET   /v1/summary            counts for a quick glance, and whether the review is running
+ *   POST  /v1/review/test        what Claude would say about a made-up entry; nothing is stored
  *
- * Secrets:  KEY_WRAP (encrypts site keys at rest), ADMIN_TOKEN, REVIEW_TOKEN
+ * Secrets:  KEY_WRAP (encrypts site keys at rest), ADMIN_TOKEN, REVIEW_TOKEN, ANTHROPIC_API_KEY
  * Vars:     RETENTION_DAYS (default 45), HEARTBEAT_STALE_HOURS (default 48)
  */
+
+import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_CLOCK_SKEW_SECONDS = 300;
@@ -50,7 +54,8 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(purgeOld(env));
+    // Must match the purge line in wrangler.toml; every other timer runs the review.
+    ctx.waitUntil(event.cron === '17 7 * * *' ? purgeOld(env) : runReview(env, hydrate));
   },
 };
 
@@ -85,6 +90,7 @@ async function route(request, env) {
     if (method === 'GET' && path === '/v1/findings') return findings(url, env);
     if (method === 'GET' && path === '/v1/sites') return listSites(env);
     if (method === 'GET' && path === '/v1/summary') return summary(env);
+    if (method === 'POST' && path === '/v1/review/test') return testReview(request, env);
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
     if (m && method === 'PATCH') return patchEntry(Number(m[1]), request, env);
@@ -327,6 +333,8 @@ async function listEntries(url, env) {
     const wanted = [...new Set(q.get('verdict').split(','))];
     if (!wanted.every((v) => VERDICTS.includes(v))) throw new HttpError(400, 'bad_verdict');
     where.push(`verdict IN (${wanted.map((v) => `?${binds.push(v)}`).join(', ')})`);
+    // Entries deleted on the site are never reviewed, so they aren't waiting for a verdict.
+    if (q.get('verdict') === 'pending' && !q.get('gf_status')) where.push("gf_status != 'deleted'");
   }
   if (q.get('gf_status')) {
     if (!GF_STATUSES.includes(q.get('gf_status'))) throw new HttpError(400, 'bad_gf_status');
@@ -446,15 +454,19 @@ async function listSites(env) {
 async function summary(env) {
   const staleHours = Number(env.HEARTBEAT_STALE_HOURS || 48);
   const cutoff = new Date(Date.now() - staleHours * 3600 * 1000).toISOString();
-  const [byVerdict, byStatus, stale] = await env.DB.batch([
+  const [byVerdict, byStatus, stale, waiting, state] = await env.DB.batch([
     env.DB.prepare('SELECT verdict, COUNT(*) AS n FROM entries GROUP BY verdict'),
     env.DB.prepare('SELECT initial_status, gf_status, COUNT(*) AS n FROM entries GROUP BY initial_status, gf_status'),
     env.DB.prepare(
       `SELECT site, last_heartbeat_at FROM sites
        WHERE revoked_at IS NULL AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?1) ORDER BY site`
     ).bind(cutoff),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM entries WHERE verdict = 'pending' AND gf_status != 'deleted'"),
+    env.DB.prepare('SELECT last_run_at, last_error FROM review_state WHERE id = 1'),
   ]);
   return json({
+    waiting: waiting.results[0].n,
+    review: state.results[0] || { last_run_at: null, last_error: null },
     by_verdict: Object.fromEntries(byVerdict.results.map((r) => [r.verdict, r.n])),
     by_status: byStatus.results,
     stale_sites: stale.results,
@@ -473,6 +485,23 @@ function hydrate(row) {
 }
 
 /* ---------------------------------------------------------------- retention */
+
+/** Try the review on a made-up entry, to check its judgement. Nothing is stored. */
+async function testReview(request, env) {
+  if (!configured(env)) throw new HttpError(503, 'no_api_key');
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    throw new HttpError(400, 'invalid_json');
+  }
+  if (!body || !body.entry || !Array.isArray(body.entry.fields)) throw new HttpError(400, 'entry.fields is required');
+  try {
+    return json(await judge(env, body.entry, body.repeats));
+  } catch (err) {
+    throw new HttpError(502, err instanceof UnusableAnswer ? `unusable_answer: ${err.message}` : errorCode(err));
+  }
+}
 
 async function purgeOld(env) {
   const days = Number(env.RETENTION_DAYS || 45);

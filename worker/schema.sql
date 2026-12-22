@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS entries (
   verdict_reason  TEXT,
   verdict_by      TEXT,                             -- rule name or model that decided it
   verdict_at      TEXT,
+  review_attempts INTEGER NOT NULL DEFAULT 0,       -- replies from Claude that held no usable verdict
   UNIQUE (site, entry_id)
 );
 
@@ -55,4 +56,11 @@ CREATE TABLE IF NOT EXISTS sites (
   entries_last_24h   INTEGER,  -- count reported by the site on its heartbeat
   spam_last_24h      INTEGER,
   unsent          INTEGER   -- entries the site still could not deliver
+);
+
+-- One row: when Claude's review last ran, and what stopped it, if anything.
+CREATE TABLE IF NOT EXISTS review_state (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  last_run_at TEXT,
+  last_error  TEXT
 );

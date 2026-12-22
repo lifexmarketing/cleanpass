@@ -9,6 +9,8 @@ preview_urls = false
 
 [vars]
 RETENTION_DAYS = "45"          # entries older than this are deleted daily
+REVIEW_MODEL = "claude-haiku-5-5"
+REVIEW_BATCH = "10"            # entries reviewed per run (every 5 minutes), 20 at most
 HEARTBEAT_STALE_HOURS = "48"   # a site with no heartbeat for this long is flagged stale
 
 [[d1_databases]]
@@ -17,7 +19,10 @@ database_name = "cleanpass"
 database_id = "f33f141f-7f02-493e-b5e4-a042aa70b7e6"
 
 [triggers]
-crons = ["17 7 * * *"]         # daily retention purge (UTC)
+crons = [
+  "17 7 * * *",    # daily retention purge (UTC); src/index.js looks for this exact line
+  "*/5 * * * *",   # Claude's review of new entries
+]
 
 [observability]
 enabled = true
@@ -25,4 +30,5 @@ enabled = true
 # Secrets (set with `npx wrangler secret put`, never in this file):
 #   KEY_WRAP      long random string; encrypts each site's key in D1
 #   ADMIN_TOKEN   long random string; Bearer token to issue and revoke site keys
-#   REVIEW_TOKEN  long random string; Bearer token for the MCP server, dashboard and review job
+#   REVIEW_TOKEN  long random string; Bearer token for the MCP server, dashboard and review tests
+#   ANTHROPIC_API_KEY   Claude API key for the review
