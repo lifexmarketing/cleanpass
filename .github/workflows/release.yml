@@ -1,0 +1,27 @@
+# Publishes a plugin release when a version tag such as v2.7.0 is pushed. Every client site is offered it,
+# so only a commit that is already on main, with matching version numbers, gets through.
+name: Release the plugin
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check that the tagged commit is on main
+        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::Push the commit to main before tagging it."; exit 1; }
+      - name: Check the versions and build the files
+        run: php tools/release.php "$GITHUB_REF_NAME" out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/cleanpass.zip out/update.json --verify-tag --latest --title "CleanPass ${GITHUB_REF_NAME#v}" --notes-file out/notes.md

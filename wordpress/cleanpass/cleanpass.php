@@ -2,11 +2,15 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.6.0
+ * Version:     2.7.0
  * Author:      LifeX Marketing
+ * Requires at least: 5.8
  * Requires PHP: 7.4
+ * Update URI:  https://github.com/lifexmarketing/cleanpass
  *
- * Install as a regular plugin: wp-content/plugins/cleanpass.php (or in its own folder).
+ * Install as a regular plugin from cleanpass.zip, so it lives at wp-content/plugins/cleanpass/cleanpass.php.
+ * New versions are offered on the normal Plugins and Updates screens, and need a click. In any other folder
+ * the plugin works, but updates aren't offered.
  *
  * Setup: Forms > CleanPass. Paste the site's key from the LifeX MCP panel (CleanPass > Sites).
  * The key is stored in this site's options, write-only: the page never shows it again. The site address
@@ -29,7 +33,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.6.0' );
+define( 'CLEANPASS_VERSION', '2.7.0' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -37,6 +41,8 @@ define( 'CLEANPASS_SENT_META', 'cleanpass_sent' );                // unix time t
 define( 'CLEANPASS_PENDING_META', 'cleanpass_pending' );  // a status change the Worker has not acknowledged yet
 define( 'CLEANPASS_RESCUE_META', 'cleanpass_rescue_notified' );
 define( 'CLEANPASS_STATE_OPTION', 'cleanpass_state' );    // revoked flag, last error, failed deletes
+define( 'CLEANPASS_REPO', 'https://github.com/lifexmarketing/cleanpass' ); // must match the Update URI above
+define( 'CLEANPASS_UPDATES_OPTION', 'cleanpass_updates' ); // network-wide: last update check, its error, latest release
 define( 'CLEANPASS_SWEEP_DAYS', 14 );
 define( 'CLEANPASS_SWEEP_MAX_SCAN', 3000 );
 define( 'CLEANPASS_TIMEOUT', 5 );
@@ -489,6 +495,9 @@ function cleanpass_render_settings_page() {
 		'test_ok'       => array( 'success', 'Connection works: the LifeX Worker accepted a heartbeat from this site.' ),
 		'test_failed'   => array( 'error', 'The LifeX Worker did not accept the heartbeat' . ( $refusal ? ' (' . $refusal . ')' : '' ) . '. Details are in the PHP error log.' ),
 		'off'           => array( 'warning', 'Nothing sent: ' . $off ),
+		'update_new'     => array( 'success', 'Checked: a new version is available.' ),
+		'update_current' => array( 'success', 'Checked: this is the latest version.' ),
+		'update_failed'  => array( 'error', 'The update check failed. Nothing on this site changed.' ),
 		'removed'       => array( 'success', 'Key removed. This site no longer sends form entries for review.' ),
 	);
 	$msg = isset( $_GET['msg'] ) ? sanitize_key( wp_unslash( $_GET['msg'] ) ) : '';
@@ -520,6 +529,7 @@ function cleanpass_render_settings_page() {
 		printf( '<tr><th scope="row" style="width:160px">%s</th><td>%s</td></tr>', esc_html( $label ), $value ); // phpcs:ignore WordPress.Security.EscapeOutput -- values escaped above
 	}
 	echo '</tbody></table>';
+	cleanpass_render_updates( $when );
 
 	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 	wp_nonce_field( 'cleanpass_settings' );
@@ -553,7 +563,184 @@ register_uninstall_hook( __FILE__, 'cleanpass_uninstall' );
 function cleanpass_uninstall() {
 	delete_option( CLEANPASS_SETTINGS_OPTION );
 	delete_option( CLEANPASS_STATE_OPTION );
+	delete_site_option( CLEANPASS_UPDATES_OPTION );
 	wp_clear_scheduled_hook( 'cleanpass_daily' );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Updates: new versions come from this plugin's GitHub releases              */
+/* -------------------------------------------------------------------------- */
+
+/** Updates replace the cleanpass folder, so they are only offered to a copy that lives there. */
+function cleanpass_updatable() {
+	return 'cleanpass/cleanpass.php' === plugin_basename( __FILE__ );
+}
+
+/** What the last check found: checked_at, error, and the latest valid release (empty until there is one). */
+function cleanpass_release_state() {
+	$saved = get_site_option( CLEANPASS_UPDATES_OPTION, array() );
+	return array_merge( array( 'checked_at' => 0, 'error' => '', 'release' => array() ), is_array( $saved ) ? $saved : array() );
+}
+
+/**
+ * Reads update.json from the latest release and checks every value. Returns the release, or an error text.
+ * It reads the file and not the GitHub API, whose hourly limit is shared by every site on a server.
+ */
+function cleanpass_read_release() {
+	$response = wp_safe_remote_get( CLEANPASS_REPO . '/releases/latest/download/update.json', array(
+		'timeout'             => CLEANPASS_TIMEOUT,
+		'limit_response_size' => 65536,
+		'user-agent'          => 'CleanPass/' . CLEANPASS_VERSION, // WordPress's own would include the site's address
+	) );
+	if ( is_wp_error( $response ) ) {
+		return 'GitHub could not be reached: ' . $response->get_error_message();
+	}
+	$code = (int) wp_remote_retrieve_response_code( $response );
+	if ( 200 !== $code ) {
+		return 404 === $code ? 'No release was found on GitHub.' : 'GitHub answered with HTTP ' . $code . '.';
+	}
+	$data    = json_decode( wp_remote_retrieve_body( $response ), true );
+	$text    = function ( $key ) use ( $data ) {
+		return is_array( $data ) && isset( $data[ $key ] ) && is_string( $data[ $key ] ) ? $data[ $key ] : '';
+	};
+	$version = $text( 'version' );
+	if ( ! preg_match( '/^\d{1,4}\.\d{1,4}\.\d{1,4}\z/', $version ) ) {
+		return 'The release file has no valid version.';
+	}
+	// Only this repo's own zip for that very version is ever installed.
+	$url = CLEANPASS_REPO . '/releases/download/v' . $version . '/cleanpass.zip';
+	if ( $text( 'download_url' ) !== $url ) {
+		return 'The release file has an unexpected download link.';
+	}
+	foreach ( array( 'requires', 'requires_php' ) as $key ) {
+		if ( ! preg_match( '/^\d{1,3}\.\d{1,3}(\.\d{1,3})?\z/', $text( $key ) ) ) {
+			return 'The release file has no valid requirements.';
+		}
+	}
+	return array(
+		'version'      => $version,
+		'url'          => $url,
+		'requires'     => $text( 'requires' ),
+		'requires_php' => $text( 'requires_php' ),
+		'published'    => preg_match( '/^\d{4}-\d{2}-\d{2}\z/', $text( 'published' ) ) ? $text( 'published' ) : '',
+		'notes'        => substr( wp_strip_all_tags( $text( 'notes' ) ), 0, 20000 ),
+	);
+}
+
+/** Checks GitHub, at most once per request, and records the outcome. Returns the release, or null on any problem. */
+function cleanpass_check_release() {
+	static $result = false;
+	if ( false === $result ) {
+		$found  = cleanpass_read_release();
+		$result = is_array( $found ) ? $found : null;
+		$known  = cleanpass_release_state()['release'];
+		update_site_option( CLEANPASS_UPDATES_OPTION, array(
+			'checked_at' => time(),
+			'error'      => $result ? '' : $found,
+			'release'    => $result ? $result : $known,
+		) );
+	}
+	return $result;
+}
+
+// WordPress asks this about twice a day, for every plugin whose Update URI is on github.com.
+add_filter( 'update_plugins_github.com', function ( $update, $plugin_data, $plugin_file ) {
+	if ( plugin_basename( __FILE__ ) !== $plugin_file || ! cleanpass_updatable() ) {
+		return $update;
+	}
+	try {
+		$release = cleanpass_check_release();
+	} catch ( Throwable $e ) {
+		cleanpass_log( 'update check: ' . $e->getMessage() );
+		return $update;
+	}
+	return ! $release ? $update : array(
+		'slug'         => 'cleanpass',
+		'version'      => $release['version'],
+		'url'          => CLEANPASS_REPO,
+		'package'      => $release['url'],
+		'requires'     => $release['requires'],
+		'requires_php' => $release['requires_php'],
+	);
+}, 10, 3 );
+
+// The "View details" window.
+add_filter( 'plugins_api', function ( $result, $action, $args ) {
+	if ( 'plugin_information' !== $action || 'cleanpass' !== ( $args->slug ?? '' ) ) {
+		return $result;
+	}
+	$release = cleanpass_release_state()['release'];
+	if ( ! $release ) {
+		return new WP_Error( 'cleanpass_no_release', 'No release details yet. Use Check now on Forms > CleanPass.' );
+	}
+	return (object) array(
+		'name'          => 'CleanPass',
+		'slug'          => 'cleanpass',
+		'version'       => $release['version'],
+		'author'        => 'LifeX Marketing',
+		'homepage'      => CLEANPASS_REPO,
+		'requires'      => $release['requires'],
+		'requires_php'  => $release['requires_php'],
+		'last_updated'  => $release['published'],
+		'download_link' => $release['url'],
+		'sections'      => array( 'changelog' => '<h4>' . esc_html( $release['version'] ) . '</h4>' . wpautop( esc_html( $release['notes'] ? $release['notes'] : 'No notes for this release.' ) ) ),
+	);
+}, 10, 3 );
+
+// Every update needs a click, even where WordPress updates all other plugins by itself.
+add_filter( 'auto_update_plugin', function ( $update, $item ) {
+	return plugin_basename( __FILE__ ) === ( $item->plugin ?? '' ) ? false : $update;
+}, PHP_INT_MAX, 2 );
+add_filter( 'plugin_auto_update_setting_html', function ( $html, $plugin_file ) {
+	return plugin_basename( __FILE__ ) === $plugin_file ? 'Updates need a click' : $html;
+}, PHP_INT_MAX, 2 );
+
+/** The Check now button. */
+add_action( 'admin_post_cleanpass_check_update', function () {
+	if ( ! current_user_can( 'update_plugins' ) ) {
+		wp_die( 'You are not allowed to update plugins on this site.', 403 );
+	}
+	check_admin_referer( 'cleanpass_check_update' );
+	$release = cleanpass_check_release();
+	// Make WordPress look again too, so the Plugins screen agrees. Other plugins' notices stay in place meanwhile.
+	$known = get_site_transient( 'update_plugins' );
+	if ( is_object( $known ) ) {
+		$known->last_checked = 0;
+		set_site_transient( 'update_plugins', $known );
+	}
+	wp_update_plugins();
+	$msg = ! $release ? 'update_failed' : ( version_compare( $release['version'], CLEANPASS_VERSION, '>' ) ? 'update_new' : 'update_current' );
+	wp_safe_redirect( add_query_arg( array( 'msg' => $msg ), cleanpass_settings_url() ) );
+	exit;
+} );
+
+/** The Updates section of the settings page. $when formats a time. */
+function cleanpass_render_updates( $when ) {
+	$state  = cleanpass_release_state();
+	$latest = $state['release']['version'] ?? '';
+	$newer  = $latest && version_compare( $latest, CLEANPASS_VERSION, '>' );
+	$can    = current_user_can( 'update_plugins' );
+	$rows   = array( 'Installed' => esc_html( CLEANPASS_VERSION ) );
+	if ( cleanpass_updatable() ) {
+		$rows['Latest']     = ! $latest ? 'Not known yet' : esc_html( $latest ) . ( $newer ? ( $can ? ' <a href="' . esc_url( self_admin_url( 'plugins.php' ) ) . '">Update on the Plugins screen</a>' : ' (ask someone who can update plugins)' ) : ' (up to date)' );
+		$rows['Last check'] = $when( $state['checked_at'] );
+		if ( $state['error'] ) {
+			$rows['Problem'] = esc_html( $state['error'] ) . ' WordPress tries again by itself.';
+		}
+	} else {
+		// Deleting this copy on the Plugins screen would run the uninstaller, which forgets the key.
+		$rows['Updates'] = 'Not offered, because this copy is at <code>' . esc_html( plugin_basename( __FILE__ ) ) . '</code> and updates need <code>cleanpass/cleanpass.php</code>. To move it: deactivate CleanPass, upload <a href="' . esc_url( CLEANPASS_REPO . '/releases/latest/download/cleanpass.zip' ) . '">cleanpass.zip</a> under Plugins &rarr; Add New, and activate that copy. Then remove the old file or folder with FTP or the host\'s file manager. Don\'t use Delete on the Plugins screen: it also erases the saved key.';
+	}
+	echo '<h2>Updates</h2><table class="widefat striped" style="max-width:760px"><tbody>';
+	foreach ( $rows as $label => $value ) {
+		printf( '<tr><th scope="row" style="width:160px">%s</th><td>%s</td></tr>', esc_html( $label ), $value ); // phpcs:ignore WordPress.Security.EscapeOutput -- values escaped above
+	}
+	echo '</tbody></table>';
+	if ( $can && cleanpass_updatable() ) {
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><p>';
+		wp_nonce_field( 'cleanpass_check_update' );
+		echo '<input type="hidden" name="action" value="cleanpass_check_update"><button type="submit" class="button">Check now</button></p></form>';
+	}
 }
 
 /* -------------------------------------------------------------------------- */

@@ -131,7 +131,7 @@ A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.6.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.7.0) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -159,6 +159,25 @@ What it does:
 - It only sends when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
 - On `403 site_revoked` it stops sending, logs it, and shows an admin notice until a different key is set. Repeated `401`s show a warning notice.
 - Not Spam sends the form's submission notifications once, with an entry note, even before a key is saved. It sends nothing if they already went out at submission: the plugin records whether the filter caught each new entry (`cleanpass_first_status`), and for older entries looks for Gravity Forms' own email notes.
+
+### Updates
+
+From 2.7.0, sites find new releases by themselves, about twice a day, and offer them on the normal Plugins and Updates screens. **Nothing installs until someone clicks Update** (or runs `wp plugin update cleanpass`): CleanPass turns WordPress's automatic installs off for itself. A web host or site management tool that runs its own plugin updates can still install it, so exclude CleanPass there.
+
+- **Forms → CleanPass** shows the installed and latest versions, the last check and any error, with a **Check now** button.
+- The check reads `update.json` from the latest release. It works without a key and sends nothing about the site or its entries. It accepts only this repo's own zip for that version; if GitHub is down or the file is wrong, nothing is offered.
+- Updates need the plugin at `cleanpass/cleanpass.php`. Anywhere else, the settings page explains how to move it.
+- Versions before 2.7.0 can't update themselves, so each site needs 2.7.0 uploaded by hand once.
+
+**To publish a release:**
+
+1. Change the version in the plugin header and `CLEANPASS_VERSION`, and add a section for it to `CHANGELOG.md`.
+2. Push to `main`. Ordinary commits never reach client sites.
+3. Push a tag: `git tag v2.7.1`, then `git push origin v2.7.1`.
+
+`.github/workflows/release.yml` then checks that the commit is on `main`, that the tag and both versions match, and that the PHP parses. Any problem stops the release. To try the build locally: `php tools/release.php v2.7.1 <folder>`.
+
+Anyone who can push a `v*` tag or edit a release can run code on every client site that updates. Keep two-factor sign-in on for the GitHub account, and limit who can push `v*` tags (Settings → Rules → Rulesets).
 
 ### Rescue: two steps, one click
 
