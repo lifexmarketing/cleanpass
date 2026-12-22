@@ -24,7 +24,8 @@
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
  *   GET   /v1/summary            counts for a quick glance, and whether the review is running
- *   GET   /v1/insights           how well each spam filter tells leads from junk
+ *   GET   /v1/insights           how well each spam filter tells leads from junk, and changes worth making on a site
+ *   POST  /v1/insights/dismiss   hide one suggestion ({key, by}); /v1/insights/restore brings them all back
  *   POST  /v1/review/test        what Claude would say about a made-up entry; nothing is stored
  *
  * Secrets:  KEY_WRAP (encrypts site keys at rest), ADMIN_TOKEN, REVIEW_TOKEN, ANTHROPIC_API_KEY
@@ -33,7 +34,7 @@
 
 import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
 import { cleanUp, NEEDS, ERASE } from './cleanup.js';
-import { caughtBy, insights } from './insights.js';
+import { caughtBy, dismiss, insights } from './insights.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -101,6 +102,15 @@ async function route(request, env) {
     if (method === 'GET' && path === '/v1/sites') return listSites(env);
     if (method === 'GET' && path === '/v1/summary') return summary(env);
     if (method === 'GET' && path === '/v1/insights') return json(await insights(env));
+    if (method === 'POST' && path === '/v1/insights/dismiss') {
+      const body = await request.json().catch(() => null);
+      if (!(await dismiss(env, String(body?.key || ''), clip(String(body?.by || 'unknown'), 100)))) throw new HttpError(404, 'not_found');
+      return json({ ok: true });
+    }
+    if (method === 'POST' && path === '/v1/insights/restore') {
+      await env.DB.prepare('DELETE FROM dismissed').run();
+      return json({ ok: true });
+    }
     if (method === 'POST' && path === '/v1/review/test') return testReview(request, env);
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
@@ -337,6 +347,7 @@ async function removeSite(site, env) {
   const [entries, sites] = await env.DB.batch([
     env.DB.prepare('DELETE FROM entries WHERE site = ?1').bind(site),
     env.DB.prepare('DELETE FROM sites WHERE site = ?1').bind(site),
+    env.DB.prepare('DELETE FROM dismissed WHERE site = ?1').bind(site),
   ]);
   if (!entries.meta.changes && !sites.meta.changes) throw new HttpError(404, 'unknown_site');
   return json({ ok: true, site });

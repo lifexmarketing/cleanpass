@@ -72,3 +72,12 @@ CREATE TABLE IF NOT EXISTS review_state (
   last_run_at TEXT,
   last_error  TEXT
 );
+
+-- Suggestions on the Insights page that somebody dismissed.
+CREATE TABLE IF NOT EXISTS dismissed (
+  key   TEXT PRIMARY KEY,  -- kind|site|detail
+  site  TEXT    NOT NULL,
+  n     INTEGER NOT NULL,  -- how many entries were behind it; it returns at twice that
+  by    TEXT,
+  at    TEXT
+);

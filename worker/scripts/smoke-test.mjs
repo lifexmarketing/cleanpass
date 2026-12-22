@@ -210,6 +210,10 @@ for (const [url, want] of [[`https://www.${SITE}/hidden/`, `https://www.${SITE}/
 }
 check('sites list leaves the login page out', !JSON.stringify((await call('GET', '/v1/sites', { token: REVIEW })).data).includes('login_url'));
 
+r = await call('POST', '/v1/insights/dismiss', { token: REVIEW, body: { key: 'x' } });
+check('only a real suggestion can be dismissed', r.status === 404 && (await call('POST', '/v1/insights/dismiss', { body: { key: 'x' } })).status === 401, JSON.stringify(r.data));
+check('dismissed suggestions can be brought back', (await call('POST', '/v1/insights/restore', { token: REVIEW })).status === 200);
+
 // 5. Sites and revocation
 r = await call('GET', '/v1/sites', { token: REVIEW });
 const s = r.data?.sites?.find((x) => x.site === SITE);
