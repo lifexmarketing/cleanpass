@@ -81,7 +81,6 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 | `POST /v1/entries/:id/settle` | Dashboard | `{"status":"active"\|"spam","by":"..."}`: a person reviewed the entry and is leaving it there. Returns 409 if its status has changed. |
 | `GET /v1/entries` | Dashboard | Filters: `needs` (`rescue`: possible leads in spam; `challenge`: possible junk let through), `site`, `verdict` (one, or several with commas), `gf_status`, `initial_status`, `ip`, `email_domain`, `rescued=1`, `since`, `until`, `q` (text search). `sort` = submitted_at, received_at, site, form_title, gf_status, verdict, verdict_at, ip, email_domain; `dir` = asc/desc; `limit` up to 200; `offset`. |
 | `GET /v1/entries/:id` | Dashboard | One entry with fields, GF notes, and the wp-admin link |
-| `GET /v1/test/next`, `/v1/test/summary`, `/v1/test/entries/:id`; `POST /v1/test/entries/:id/answer`, `/v1/test/run`, `/v1/test/clear` | Dashboard | The test set: see section 5. An entry shows its verdict only once it has an answer. |
 | `GET /v1/sites` | Dashboard | Every site: key issued, revoked, last heartbeat, GF version, spam tools, 24h counts, `stale` |
 | `GET /v1/summary` | Dashboard | Counts by verdict and by initial vs current status, and stale sites |
 
@@ -107,7 +106,7 @@ npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD CO
 npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN settled_status TEXT; ALTER TABLE entries ADD COLUMN settled_by TEXT; ALTER TABLE entries ADD COLUMN settled_at TEXT"
 # Before plugin 2.4's trimming:
 npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN from_ad INTEGER NOT NULL DEFAULT 0"
-npm run db:init   # adds any new tables; existing tables are left as they are
+npm run db:init   # adds the new review_state table; existing tables are left as they are
 ```
 
 Then, after deploying, trim what older plugins already sent (once, can't be undone):
@@ -115,12 +114,6 @@ Then, after deploying, trim what older plugins already sent (once, can't be undo
 ```bash
 npx wrangler d1 execute cleanpass --remote --file trim-stored.sql
 ```
-
-### Testing the judgement on real entries
-
-On a site, **Forms → CleanPass → Send past entries for testing** sends up to 50 entries from the last year (half from spam and trash where there are enough). They go to separate tables (`test_entries`, `test_verdicts`), so they never reach the dashboard's lists or the daily report, and nothing changes on the site.
-
-While the Test page is open it reviews them back to back, 10 at a time (`POST /v1/test/run`); otherwise they use whatever room is left in each timed run. To keep a person's decision from leaking into the verdict, it only gets notes the site wrote during submission, and is told the filter's decision is not known when the site can't say. On the panel's Test page a person answers lead, junk or unsure before seeing the verdict; the scorecard compares the two. Verdicts are stored per model, so changing `REVIEW_MODEL` reviews the same entries again and scores them against the same answers.
 
 ## 6. Retention
 
@@ -136,7 +129,7 @@ A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.5.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.6.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 

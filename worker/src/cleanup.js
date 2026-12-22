@@ -2,7 +2,6 @@
  * The daily cleanup. WordPress keeps every entry in full, so CleanPass keeps the contents only while somebody
  * may still need them here. What's left of an erased entry is good for counting and for opening the original.
  */
-import { purgeTest } from './test-set.js';
 
 // Where Claude disagrees with the site and nobody has decided yet:
 //   rescue     in spam, but Claude thinks it could be real
@@ -22,7 +21,6 @@ export async function cleanUp(env, now = Date.now()) {
   const old = before(Number(env.RETENTION_DAYS || 45));
 
   const removed = await env.DB.prepare('DELETE FROM entries WHERE received_at < ?1').bind(old).run();
-  await purgeTest(env, 'received_at < ?1', [old]);
 
   // Settled: reviewed, and not waiting for a person. The days count from the last thing that happened to it.
   const erased = await env.DB.prepare(
@@ -33,8 +31,6 @@ export async function cleanUp(env, now = Date.now()) {
   ).bind(settled).run();
 
   // Addresses are only compared over the last 7 days, so older ones go even while an entry is undecided.
-  for (const table of ['entries', 'test_entries']) {
-    await env.DB.prepare(`UPDATE ${table} SET ip = NULL WHERE ip IS NOT NULL AND received_at < ?1`).bind(before(7)).run();
-  }
+  await env.DB.prepare('UPDATE entries SET ip = NULL WHERE ip IS NOT NULL AND received_at < ?1').bind(before(7)).run();
   console.log(`Cleanup: deleted ${removed.meta?.changes ?? '?'}, erased the contents of ${erased.meta?.changes ?? '?'}`);
 }

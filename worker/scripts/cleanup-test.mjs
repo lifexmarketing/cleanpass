@@ -43,10 +43,6 @@ const cases = [
   ['undecided for 46 days', 'gone', add('spam', 'spam', 'lead', 46)],
   ['undecided for 44 days', 'kept', add('spam', 'spam', 'lead', 44)],
 ];
-const T = db.prepare("INSERT INTO test_entries (site, entry_id, form_id, received_at, ip, fields_json, gf_status) VALUES ('a.test', ?, 1, ?, '203.0.113.9', '[1]', 'spam')");
-T.run(1, ago(8)); T.run(2, ago(46)); T.run(3, ago(2));
-db.exec("INSERT INTO test_verdicts (test_id, model, verdict) VALUES (2, 'm', 'lead')");
-
 let failures = 0;
 const check = (name, ok, got) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` ${JSON.stringify(got)}`}`); if (!ok) failures++; };
 const all = () => db.prepare('SELECT * FROM entries').all();
@@ -64,8 +60,6 @@ for (const [name, want, n] of cases) {
     if ((r.ip === null) !== (was.received_at < ago(7))) check(`address erased after 7 days: ${name}`, false, r);
   }
 }
-const tests = db.prepare('SELECT entry_id, ip, fields_json FROM test_entries ORDER BY entry_id').all();
-check('test entries: addresses go after 7 days, the rest after 45', tests.length === 2 && tests[0].ip === null && tests[0].fields_json === '[1]' && tests[1].ip !== null && !db.prepare('SELECT * FROM test_verdicts').get(), tests);
 const once = JSON.stringify(all());
 await cleanUp(env, NOW);
 check('running it again changes nothing', JSON.stringify(all()) === once);
