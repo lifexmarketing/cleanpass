@@ -69,7 +69,8 @@ export async function testRepeats(env, e) {
 export function saveTestVerdict(env, id, r) {
   return env.DB.prepare(
     `INSERT INTO test_verdicts (test_id, model, verdict, reason, at) SELECT id, ?2, ?3, ?4, ?5 FROM test_entries WHERE id = ?1
-     ON CONFLICT (test_id, model) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason, at = excluded.at`
+     ON CONFLICT (test_id, model) DO UPDATE SET verdict = excluded.verdict, reason = excluded.reason, at = excluded.at
+       WHERE test_verdicts.verdict IS NULL` // the first verdict stands if the timer and the page overlap
   ).bind(id, r.model, r.verdict, r.reason, now()).run();
 }
 
@@ -90,7 +91,7 @@ function blind(row) {
   return { id, site, form_title, source_url, submitted_at, from_ad, fields, answer: null };
 }
 
-async function progress(env) {
+export async function progress(env) {
   const r = await env.DB.prepare(
     `SELECT COUNT(*) AS total, COUNT(v.verdict) AS reviewed, COUNT(t.answer) AS answered
      FROM test_entries t LEFT JOIN test_verdicts v ON v.test_id = t.id AND v.model = ?1`

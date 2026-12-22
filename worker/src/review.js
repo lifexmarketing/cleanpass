@@ -11,6 +11,7 @@ import { reviewModel, waitingTests, testRepeats, saveTestVerdict, countTestAttem
 
 const MAX_ATTEMPTS = 3;   // after this many unusable answers an entry becomes "unsure", so a person sees it
 const CONCURRENCY = 5;
+const TEST_ROUND = 10;     // test entries reviewed at once per request from the Test page
 
 const ANSWER = {
   type: 'object',
@@ -123,21 +124,31 @@ export async function runReview(env, hydrate) {
 
   // New entries come first. Whatever room is left in this run goes to the test set, if there is one.
   if (!outage && entries.length < limit) {
-    outage = await reviewAll(await waitingTests(env, limit - entries.length),
-      async (e) => saveTestVerdict(env, e.id, await judge(env, e, await testRepeats(env, e))),
-      (id) => countTestAttempt(env, id, MAX_ATTEMPTS));
+    outage = await reviewTests(env, limit - entries.length);
   }
   return saveState(env, now(), outage);
 }
 
+async function reviewTests(env, limit, atOnce) {
+  return reviewAll(await waitingTests(env, limit),
+    async (e) => saveTestVerdict(env, e.id, await judge(env, e, await testRepeats(env, e))),
+    (id) => countTestAttempt(env, id, MAX_ATTEMPTS), atOnce);
+}
+
+/** One round of test reviews, asked for by the Test page, which repeats it until none are waiting. */
+export async function runTests(env) {
+  if (!configured(env)) return 'no_api_key';
+  return reviewTests(env, TEST_ROUND, TEST_ROUND);
+}
+
 /** Reviews a few entries at a time and returns the error that stopped it, if any. */
-async function reviewAll(entries, review, failed) {
+async function reviewAll(entries, review, failed, atOnce = CONCURRENCY) {
   let done = 0;
   let outage = null;
   const unusable = [];
   const rejected = [];
-  for (let i = 0; i < entries.length && !outage; i += CONCURRENCY) {
-    await Promise.all(entries.slice(i, i + CONCURRENCY).map(async (e) => {
+  for (let i = 0; i < entries.length && !outage; i += atOnce) {
+    await Promise.all(entries.slice(i, i + atOnce).map(async (e) => {
       try {
         await review(e);
         done++;

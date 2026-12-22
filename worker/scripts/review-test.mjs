@@ -153,6 +153,22 @@ check('a resent entry keeps its verdict', (await rows())[1].verdict === 'lead');
   check('test: stays off the dashboard and the report', (await call('GET', '/v1/entries?limit=1', REVIEW)).data.total === liveBefore && !JSON.stringify(f).includes('BLIND'));
   await signed('/v1/status', { site: SITE, entry_id: 500, status: 'deleted', previous_status: 'spam' }).catch(() => {});
   check('test: deleting on the site removes it here', (await T('GET', 'summary')).data.progress.total === 2);
+  // Asked for by the page: rounds of 10 until none are left, without the timer
+  await T('POST', 'clear');
+  for (let i = 0; i < 3; i++) await signed('/v1/test-entries', { site: SITE, entries: Array.from({ length: i < 2 ? 10 : 5 }, (_, k) => past(600 + i * 10 + k, `ROUND ${i}-${k}`)) });
+  seen.length = 0;
+  const timer = (await summary()).review.last_run_at;
+  const counts = [];
+  for (let i = 0; i < 4; i++) counts.push((await T('POST', 'run')).data);
+  check('test: rounds review everything, each once', counts.map((c) => c.progress.reviewed).join() === '10,20,25,25' && seen.length === 25 && counts.every((c) => !c.outage), counts);
+  check('test: rounds leave the timer and live entries alone', (await summary()).review.last_run_at === timer);
+  await signed('/v1/test-entries', { site: SITE, entries: [past(700, 'ROUND again')] });
+  mode = 'badkey';
+  const bad = (await T('POST', 'run')).data;
+  mode = 'normal';
+  check('test: a round says what stopped it', bad.outage === 'api_key_rejected' && bad.progress.reviewed === 25, bad);
+  const pair = await Promise.all([T('POST', 'run'), T('POST', 'run')]);
+  check('test: overlapping rounds are harmless', pair.every((x) => x.status === 200) && (await T('GET', 'summary')).data.progress.reviewed === 26, pair.map((x) => x.data));
   await T('POST', 'clear');
   check('test: clearing removes everything', (await T('GET', 'summary')).data.progress.total === 0 && (await call('GET', '/v1/entries?limit=1', REVIEW)).data.total === liveBefore);
 }

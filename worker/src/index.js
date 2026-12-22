@@ -20,7 +20,7 @@
  *   GET   /v1/entries/:id        one entry
  *   PATCH /v1/entries/:id        record a verdict (once; a second write needs "override": true)
  *   POST  /v1/entries/:id/settle  a person agrees with where the entry is, whatever Claude said
- *   GET   /v1/test/next, /v1/test/summary, /v1/test/entries/:id; POST /v1/test/entries/:id/answer, /v1/test/clear
+ *   GET   /v1/test/next, /v1/test/summary, /v1/test/entries/:id; POST /v1/test/entries/:id/answer, /v1/test/run, /v1/test/clear
  *                              testing Claude's judgement on past entries (see test-set.js)
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
@@ -31,8 +31,8 @@
  * Vars:     RETENTION_DAYS (default 45), HEARTBEAT_STALE_HOURS (default 48)
  */
 
-import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
-import { addTestEntries, nextTest, getTest, answerTest, testSummary, clearTest, purgeTest } from './test-set.js';
+import { runReview, runTests, judge, configured, errorCode, UnusableAnswer } from './review.js';
+import { addTestEntries, nextTest, getTest, answerTest, testSummary, clearTest, purgeTest, progress } from './test-set.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -111,6 +111,10 @@ async function route(request, env) {
     if (path.startsWith('/v1/test/')) {
       if (method === 'GET' && path === '/v1/test/next') return json(await nextTest(env));
       if (method === 'GET' && path === '/v1/test/summary') return json(await testSummary(env));
+      if (method === 'POST' && path === '/v1/test/run') {
+        const outage = await runTests(env);
+        return json({ outage, progress: await progress(env) });
+      }
       if (method === 'POST' && path === '/v1/test/clear') return json(await clearTest(env));
       const t = path.match(/^\/v1\/test\/entries\/(\d+)(\/answer)?$/);
       if (t && !t[2] && method === 'GET') return found(await getTest(Number(t[1]), env));
