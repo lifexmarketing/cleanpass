@@ -90,7 +90,7 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.2.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.2.1) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -132,4 +132,4 @@ A rescue is two things: marking the entry **Not Spam** on the site, and sending 
 
 WP-CLI: `wp cleanpass status` (config and a test heartbeat), `wp cleanpass sweep`, `wp cleanpass send <entry_id>`.
 
-Known limit: an entry first sent by the daily sweep after it was already marked Not Spam is stored with `initial_status = active`, because the Worker only learns the status at that point.
+`initial_status` is what the filter decided at submission. The plugin records it for each new entry. For entries submitted before CleanPass 2.2, it's `active` if Gravity Forms logged a notification email within 10 minutes of submission; with no such note, the status when the entry was first sent is used, which can be wrong if someone had already changed it.

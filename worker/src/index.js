@@ -142,7 +142,9 @@ async function handleIngest({ site, body }, env) {
   if (!entryId || !formId) throw new HttpError(400, 'missing_entry_or_form_id');
 
   const status = GF_STATUSES.includes(e.status) ? e.status : 'active';
-  const initial = status === 'spam' ? 'spam' : 'active';
+  // What the filter decided, when the site knows it. Otherwise the current status is the best guess.
+  const known = e.initial_status === 'spam' || e.initial_status === 'active';
+  const initial = known ? e.initial_status : status === 'spam' ? 'spam' : 'active';
 
   const fields = Array.isArray(e.fields)
     ? e.fields.slice(0, MAX_FIELDS).map((f) => ({
@@ -162,7 +164,8 @@ async function handleIngest({ site, body }, env) {
   const tools = Array.isArray(e.spam_tools) ? e.spam_tools.slice(0, 10).map((t) => clip(String(t), 50)) : [];
 
   const now = new Date().toISOString();
-  // initial_status is set on first insert only, so a later rescue never rewrites what the filter decided.
+  // A guessed initial_status is set on first insert only, so a later rescue never rewrites what the filter
+  // decided. One the site states outright replaces an earlier guess.
   // Re-sends refresh the data but never touch a verdict.
   await env.DB.prepare(
     `INSERT INTO entries
@@ -178,6 +181,7 @@ async function handleIngest({ site, body }, env) {
        fields_json  = excluded.fields_json,
        notes_json   = excluded.notes_json,
        admin_url    = excluded.admin_url,
+       initial_status = CASE WHEN ?18 = 1 THEN excluded.initial_status ELSE entries.initial_status END,
        gf_status    = excluded.gf_status,
        notified_at  = COALESCE(excluded.notified_at, entries.notified_at)`
   )
@@ -199,6 +203,7 @@ async function handleIngest({ site, body }, env) {
       initial,
       status,
       isoOrNull(e.notified_at),
+      known ? 1 : 0,
     )
     .run();
 

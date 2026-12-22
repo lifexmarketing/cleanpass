@@ -120,6 +120,13 @@ check('rescue without notified_at leaves it empty', r.data?.notified_at == null,
   const re = await signed('/v1/ingest', KEY, { site: SITE, entry: { ...entry(1, 'active', 'lead@gmail.com') } });
   const kept = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
   check('re-sending the entry keeps notified_at', re.status === 200 && kept.data?.notified_at === sentAt, JSON.stringify(kept.data?.notified_at));
+  check('re-sending without initial_status keeps it', kept.data?.initial_status === 'spam', kept.data?.initial_status);
+  const initialAfter = async (value) => {
+    await signed('/v1/ingest', KEY, { site: SITE, entry: { ...entry(1, 'active', 'lead@gmail.com'), initial_status: value } });
+    return (await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW })).data?.initial_status;
+  };
+  check('initial_status stated by the site replaces a guess', (await initialAfter('active')) === 'active' && (await initialAfter('spam')) === 'spam');
+  check('null or malformed initial_status ignored', (await initialAfter(null)) === 'spam' && (await initialAfter('bogus')) === 'spam');
   const bad = await signed('/v1/status', KEY, { site: SITE, entry_id: 1, status: 'active', previous_status: 'active', notified_at: 'yesterday' });
   const still = await call('GET', `/v1/entries/${spamRow.id}`, { token: REVIEW });
   check('malformed notified_at ignored', bad.status === 200 && still.data?.notified_at === sentAt, JSON.stringify(still.data?.notified_at));

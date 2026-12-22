@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.2.0
+ * Version:     2.2.1
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -28,7 +28,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.2.0' );
+define( 'CLEANPASS_VERSION', '2.2.1' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -533,6 +533,30 @@ function cleanpass_emailed_at_submission( $entry_id ) {
 }
 
 /**
+ * What the spam filter decided at submission: 'spam', 'active', or null when there is no evidence.
+ * For entries from before CleanPass 2.2, a notification note from around submission time means the filter
+ * let the entry through. Later notes don't count: a rescue or a resend leaves the same kind.
+ */
+function cleanpass_first_status( $entry ) {
+	$id    = (int) $entry['id'];
+	$first = gform_get_meta( $id, CLEANPASS_ORIGIN_META );
+	if ( in_array( $first, array( 'spam', 'active' ), true ) ) {
+		return $first;
+	}
+	$submitted = strtotime( rgar( $entry, 'date_created' ) . ' UTC' );
+	$rescued   = (int) gform_get_meta( $id, CLEANPASS_RESCUE_META );
+	if ( $submitted && method_exists( 'GFFormsModel', 'get_lead_notes' ) ) {
+		foreach ( (array) GFFormsModel::get_lead_notes( $id ) as $note ) {
+			$at = isset( $note->date_created ) ? strtotime( $note->date_created . ' UTC' ) : 0;
+			if ( $at && isset( $note->note_type ) && 'notification' === $note->note_type && $at - $submitted <= 600 && ( ! $rescued || $at < $rescued ) ) {
+				return 'active';
+			}
+		}
+	}
+	return null;
+}
+
+/**
  * Sends the form's "form_submission" notifications for an entry that was just marked Not Spam,
  * so the client gets the lead email they missed. Runs once per entry, and not at all when the emails
  * already went out at submission. Works on every site with the plugin installed, even before a key is saved.
@@ -994,6 +1018,7 @@ function cleanpass_build_payload( $entry, $form ) {
 		'form_id'      => (int) $entry['form_id'],
 		'form_title'   => rgar( $form, 'title' ),
 		'status'       => rgar( $entry, 'status' ) ? rgar( $entry, 'status' ) : 'active',
+		'initial_status' => cleanpass_first_status( $entry ), // null: the Worker goes by the current status
 		'submitted_at' => $created ? str_replace( ' ', 'T', $created ) . 'Z' : '',
 		'source_url'   => rgar( $entry, 'source_url' ),
 		'ip'           => rgar( $entry, 'ip' ),
