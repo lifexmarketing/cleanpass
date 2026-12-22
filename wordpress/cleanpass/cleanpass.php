@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.7.0
+ * Version:     2.7.1
  * Author:      LifeX Marketing
  * Requires at least: 5.8
  * Requires PHP: 7.4
@@ -33,7 +33,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.7.0' );
+define( 'CLEANPASS_VERSION', '2.7.1' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -348,6 +348,19 @@ function cleanpass_start_sending() {
 add_action( 'init', function () {
 	if ( cleanpass_configured() && cleanpass_address_matches() && cleanpass_is_production() && ! wp_next_scheduled( 'cleanpass_daily' ) ) {
 		wp_schedule_event( time() + wp_rand( 300, 3600 ), 'daily', 'cleanpass_daily' );
+	}
+} );
+
+// After an update, bring the daily run forward, so the dashboard shows the new version within minutes. Only checked
+// in wp-admin, where updates happen, to keep visitors' pages free of the extra lookup.
+add_action( 'admin_init', function () {
+	if ( ! cleanpass_enabled() || CLEANPASS_VERSION === ( cleanpass_state()['version'] ?? '' ) ) {
+		return;
+	}
+	cleanpass_update_state( array( 'version' => CLEANPASS_VERSION ) );
+	if ( wp_next_scheduled( 'cleanpass_daily' ) ) {
+		wp_clear_scheduled_hook( 'cleanpass_daily' );
+		wp_schedule_event( time(), 'daily', 'cleanpass_daily' );
 	}
 } );
 

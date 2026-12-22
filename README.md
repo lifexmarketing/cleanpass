@@ -131,7 +131,7 @@ A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.7.0) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.7.1) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -164,7 +164,7 @@ What it does:
 
 From 2.7.0, sites find new releases by themselves, about twice a day, and offer them on the normal Plugins and Updates screens. **Nothing installs until someone clicks Update** (or runs `wp plugin update cleanpass`): CleanPass turns WordPress's automatic installs off for itself. A web host or site management tool that runs its own plugin updates can still install it, so exclude CleanPass there.
 
-- **Forms → CleanPass** shows the installed and latest versions, the last check and any error, with a **Check now** button.
+- **Forms → CleanPass** shows the installed and latest versions, the last check and any error, with a **Check now** button. The LifeX panel's Sites page shows every site's version and marks the ones behind.
 - The check reads `update.json` from the latest release. It works without a key and sends nothing about the site or its entries. It accepts only this repo's own zip for that version; if GitHub is down or the file is wrong, nothing is offered.
 - Updates need the plugin at `cleanpass/cleanpass.php`. Anywhere else, the settings page explains how to move it.
 - Versions before 2.7.0 can't update themselves, so each site needs 2.7.0 uploaded by hand once.
