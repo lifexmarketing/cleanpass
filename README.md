@@ -77,7 +77,7 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 | `GET /v1/queue?after=<id>&limit=50` | Review job | Entries with no verdict, oldest first. Page with `next_after`. |
 | `PATCH /v1/entries/:id` | Review job | `{"verdict":"junk"\|"lead"\|"unsure","reason":"...","by":"rules:disposable-email"}`. Written once; returns 409 if already set unless `"override": true`. |
 | `GET /v1/findings?hours=24` | MCP / LifeX users | Stored verdicts from the window: `to_rescue` (lead/unsure entries still in spam) and `slipped_through` (junk the filters let through), plus counts |
-| `GET /v1/entries` | Dashboard | Filters: `site`, `verdict`, `gf_status`, `initial_status`, `ip`, `email_domain`, `rescued=1`, `since`, `until`, `q` (text search). `sort` = submitted_at, received_at, site, form_title, gf_status, verdict, verdict_at, ip, email_domain; `dir` = asc/desc; `limit` up to 200; `offset`. |
+| `GET /v1/entries` | Dashboard | Filters: `site`, `verdict` (one, or several with commas), `gf_status`, `initial_status`, `ip`, `email_domain`, `rescued=1`, `since`, `until`, `q` (text search). `sort` = submitted_at, received_at, site, form_title, gf_status, verdict, verdict_at, ip, email_domain; `dir` = asc/desc; `limit` up to 200; `offset`. |
 | `GET /v1/entries/:id` | Dashboard | One entry with fields, GF notes, and the wp-admin link |
 | `GET /v1/sites` | Dashboard | Every site: key issued, revoked, last heartbeat, GF version, spam tools, 24h counts, `stale` |
 | `GET /v1/summary` | Dashboard | Counts by verdict and by initial vs current status, and stale sites |

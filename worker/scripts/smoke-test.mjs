@@ -102,6 +102,11 @@ check('second verdict is refused (written once)', r.status === 409, JSON.stringi
 r = await call('PATCH', `/v1/entries/${passRow.id}`, { token: REVIEW, body: { verdict: 'junk', reason: 'Disposable email', by: 'smoke-test' } });
 check('verdict on passed entry recorded', r.status === 200);
 
+r = await call('GET', `/v1/entries?site=${SITE}&verdict=lead,unsure&gf_status=spam`, { token: REVIEW });
+check('listing takes several verdicts', r.data?.total === 1 && r.data.entries[0].id === spamRow.id, JSON.stringify(r.data?.total));
+r = await call('GET', `/v1/entries?site=${SITE}&verdict=lead,bogus`, { token: REVIEW });
+check('listing rejects an unknown verdict in a list', r.status === 400 && r.data?.error === 'bad_verdict', JSON.stringify(r.data));
+
 r = await call('GET', '/v1/findings?hours=24', { token: REVIEW });
 check('findings: lead in to_rescue', r.data?.to_rescue?.some((e) => e.id === spamRow.id), JSON.stringify(r.data?.to_rescue?.map((e) => e.id)));
 check('findings: junk-that-passed in slipped_through', r.data?.slipped_through?.some((e) => e.id === passRow.id));

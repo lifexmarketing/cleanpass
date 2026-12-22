@@ -323,8 +323,10 @@ async function listEntries(url, env) {
   const add = (sql, v) => where.push(sql.replace('?', `?${binds.push(v)}`));
 
   if (q.get('verdict')) {
-    if (!VERDICTS.includes(q.get('verdict'))) throw new HttpError(400, 'bad_verdict');
-    add('verdict = ?', q.get('verdict'));
+    // One verdict, or several separated by commas: lead,unsure
+    const wanted = [...new Set(q.get('verdict').split(','))];
+    if (!wanted.every((v) => VERDICTS.includes(v))) throw new HttpError(400, 'bad_verdict');
+    where.push(`verdict IN (${wanted.map((v) => `?${binds.push(v)}`).join(', ')})`);
   }
   if (q.get('gf_status')) {
     if (!GF_STATUSES.includes(q.get('gf_status'))) throw new HttpError(400, 'bad_gf_status');
