@@ -8,6 +8,7 @@ preview_urls = false
 # routes = [{ pattern = "cleanpass.lifexmarketing.com", custom_domain = true }]
 
 [vars]
+SETTLED_DAYS = "7"             # contents of settled entries are erased this long after the last change
 RETENTION_DAYS = "45"          # entries older than this are deleted daily
 REVIEW_MODEL = "claude-haiku-5-5"
 REVIEW_BATCH = "10"            # entries reviewed per run (every 5 minutes), 20 at most
@@ -20,7 +21,7 @@ database_id = "f33f141f-7f02-493e-b5e4-a042aa70b7e6"
 
 [triggers]
 crons = [
-  "17 7 * * *",    # daily retention purge (UTC); src/index.js looks for this exact line
+  "17 7 * * *",    # daily cleanup (UTC); src/index.js looks for this exact line
   "*/5 * * * *",   # Claude's review of new entries
 ]
 

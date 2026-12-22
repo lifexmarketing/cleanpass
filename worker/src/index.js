@@ -33,6 +33,7 @@
 
 import { runReview, runTests, judge, configured, errorCode, UnusableAnswer } from './review.js';
 import { addTestEntries, nextTest, getTest, answerTest, testSummary, clearTest, purgeTest, progress } from './test-set.js';
+import { cleanUp, NEEDS, ERASE } from './cleanup.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -44,14 +45,6 @@ const GF_STATUSES = ['active', 'spam', 'trash', 'deleted'];
 const VERDICTS = ['pending', 'junk', 'lead', 'unsure'];
 const SORTABLE = ['submitted_at', 'received_at', 'updated_at', 'site', 'form_title', 'gf_status', 'verdict', 'verdict_at', 'ip', 'email_domain'];
 
-// Where Claude disagrees with the site and nobody has decided yet:
-//   rescue     in spam, but Claude thinks it could be real
-//   challenge  let through by the filter, but Claude thinks it's junk. One a person rescued is never challenged.
-const UNSETTLED = "COALESCE(settled_status, '') != gf_status";
-const NEEDS = {
-  rescue: `gf_status = 'spam' AND verdict IN ('lead','unsure') AND ${UNSETTLED}`,
-  challenge: `gf_status = 'active' AND initial_status = 'active' AND rescued_at IS NULL AND verdict = 'junk' AND ${UNSETTLED}`,
-};
 // The site's plugin version tells the dashboard which actions its pages offer.
 const ENTRY = 'SELECT entries.*, (SELECT plugin_version FROM sites WHERE sites.site = entries.site) AS plugin_version FROM entries';
 
@@ -70,8 +63,8 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    // Must match the purge line in wrangler.toml; every other timer runs the review.
-    ctx.waitUntil(event.cron === '17 7 * * *' ? purgeOld(env) : runReview(env, hydrate));
+    // Must match the cleanup line in wrangler.toml; every other timer runs the review.
+    ctx.waitUntil(event.cron === '17 7 * * *' ? cleanUp(env) : runReview(env, hydrate));
   },
 };
 
@@ -287,8 +280,7 @@ async function handleStatus({ site, body }, env) {
   // The site no longer has it, so its contents go too. What's left is only good for counting.
   if (status === 'deleted') {
     await env.DB.prepare(
-      `UPDATE entries SET fields_json = '[]', notes_json = '[]', source_url = NULL, ip = NULL, user_agent = NULL,
-              email_domain = NULL, verdict_reason = NULL
+      `UPDATE entries SET ${ERASE}
        WHERE site = ?1 AND entry_id = ?2`
     ).bind(site, entryId).run();
     await purgeTest(env, 'site = ?1 AND entry_id = ?2', [site, entryId]);
@@ -591,14 +583,6 @@ async function testReview(request, env) {
   } catch (err) {
     throw new HttpError(502, err instanceof UnusableAnswer ? `unusable_answer: ${err.message}` : errorCode(err));
   }
-}
-
-async function purgeOld(env) {
-  const days = Number(env.RETENTION_DAYS || 45);
-  const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString();
-  const res = await env.DB.prepare('DELETE FROM entries WHERE received_at < ?1').bind(cutoff).run();
-  await purgeTest(env, 'received_at < ?1', [cutoff]);
-  console.log(`Purged ${res.meta ? res.meta.changes : '?'} entries older than ${days} days`);
 }
 
 /* ------------------------------------------------------------------ helpers */
