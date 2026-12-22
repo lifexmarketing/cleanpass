@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.7.1
+ * Version:     2.7.2
  * Author:      LifeX Marketing
  * Requires at least: 5.8
  * Requires PHP: 7.4
@@ -33,7 +33,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.7.1' );
+define( 'CLEANPASS_VERSION', '2.7.2' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -1518,6 +1518,39 @@ function cleanpass_sweep() {
 	return array( 'sent' => $sent, 'failed' => $failed );
 }
 
+// The login page, if a security plugin moved it; '' if it's in the usual place. On those sites a signed-out person who
+// follows a wp-admin link gets a 404, so the dashboard sends them by way of this page.
+function cleanpass_login_url() {
+	try {
+		$url = (string) wp_login_url();
+	} catch ( \Throwable $e ) {
+		return '';
+	}
+	$parts = (array) wp_parse_url( $url );
+	if ( ! preg_match( '#^https?://#i', $url ) || ( $parts['host'] ?? '' ) !== wp_parse_url( admin_url(), PHP_URL_HOST ) ) {
+		return '';
+	}
+	return 'wp-login.php' === basename( $parts['path'] ?? '' ) && empty( $parts['query'] ) ? '' : $url;
+}
+
+// People who are already signed in go straight to the entry. Plugins that move the login page would drop them on the
+// WordPress home screen. Runs before those plugins act (wp_loaded), and only ever leads to an entry's own pages.
+add_action( 'init', function () {
+	if ( ! isset( $_GET['cleanpass_go'], $_GET['redirect_to'] ) || ! is_string( $_GET['redirect_to'] ) || ! is_user_logged_in() ) {
+		return;
+	}
+	$to   = wp_unslash( $_GET['redirect_to'] );
+	$bare = function ( $url ) {
+		return preg_replace( '#^https?:#i', '', $url );
+	};
+	foreach ( array( 'cleanpass-rescue', 'gf_entries' ) as $page ) {
+		if ( 0 === strpos( $bare( $to ), $bare( admin_url( "admin.php?page=$page&" ) ) ) ) {
+			wp_safe_redirect( $to );
+			exit;
+		}
+	}
+}, 1 );
+
 function cleanpass_heartbeat( $unsent = 0 ) {
 	$since = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
 	$all   = GFAPI::count_entries( 0, array( 'start_date' => $since ) );
@@ -1531,6 +1564,7 @@ function cleanpass_heartbeat( $unsent = 0 ) {
 		'entries_last_24h' => is_wp_error( $all ) ? null : (int) $all,
 		'spam_last_24h'    => is_wp_error( $spam ) ? null : (int) $spam,
 		'unsent'        => (int) $unsent,
+		'login_url'     => cleanpass_login_url(),
 	) );
 	return $r['ok'];
 }

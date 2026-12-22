@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS sites (
   spam_tools         TEXT,     -- JSON list of active anti-spam integrations
   entries_last_24h   INTEGER,  -- count reported by the site on its heartbeat
   spam_last_24h      INTEGER,
-  unsent          INTEGER   -- entries the site still could not deliver
+  unsent          INTEGER,  -- entries the site still could not deliver
+  login_url          TEXT      -- the login page, only if a security plugin moved it
 );
 
 -- One row: when Claude's review last ran, and what stopped it, if anything.

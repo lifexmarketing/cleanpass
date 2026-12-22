@@ -50,10 +50,12 @@ The smoke test makes a throwaway site, sends signed entries, records verdicts, r
 BASE=https://cleanpass.<account>.workers.dev ADMIN_TOKEN=... REVIEW_TOKEN=... npm test
 ```
 
-It leaves two test rows under a `smoke-<timestamp>.test` site. They're deleted by the 45-day purge, or right away with:
+If it stops partway, it can leave test rows under a `smoke-<timestamp>.test` site. They're deleted by the 45-day purge, or right away with:
 ```bash
 npx wrangler d1 execute cleanpass --remote --command "DELETE FROM entries WHERE site LIKE 'smoke-%.test'; DELETE FROM sites WHERE site LIKE 'smoke-%.test';"
 ```
+
+`npx wrangler d1 execute cleanpass --remote --file add-login-url.sql` updates a database made before plugin 2.7.2. Run it once, before deploying.
 
 ## 3. Issue or revoke a site key
 
@@ -135,7 +137,7 @@ A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.7.1) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.7.2) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -156,7 +158,7 @@ What it does:
 | Edited on the entry page | `gform_after_update_entry` | Whole entry |
 | Spam, Not Spam, trash, restore | `gform_update_status` | `/v1/status` with the previous status; an entry the Worker hasn't seen is sent in full first |
 | Deleted permanently | `gform_delete_entry` | `/v1/status` with `deleted` |
-| Key accepted, then daily | WP-cron | Sends or resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat |
+| Key accepted, then daily | WP-cron | Sends or resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat, which includes the login page's address if a security plugin moved it |
 
 - Sends happen on `shutdown`, after the visitor's page is flushed (on PHP-FPM), with a 5-second timeout. Every handler catches its own errors.
 - Password, credit card, captcha, honeypot, layout, hidden, file upload and signature fields are never sent, nor are ad click IDs, browser details, page query strings or notes about sent emails.

@@ -45,8 +45,9 @@ const GF_STATUSES = ['active', 'spam', 'trash', 'deleted'];
 const VERDICTS = ['pending', 'junk', 'lead', 'unsure'];
 const SORTABLE = ['submitted_at', 'received_at', 'updated_at', 'site', 'form_title', 'gf_status', 'verdict', 'verdict_at', 'ip', 'email_domain'];
 
-// The site's plugin version tells the dashboard which actions its pages offer.
-const ENTRY = 'SELECT entries.*, (SELECT plugin_version FROM sites WHERE sites.site = entries.site) AS plugin_version FROM entries';
+// The site's plugin version tells the dashboard which actions its pages offer, and login_url how to reach them signed out.
+const ENTRY = `SELECT entries.*, (SELECT plugin_version FROM sites WHERE sites.site = entries.site) AS plugin_version,
+  (SELECT login_url FROM sites WHERE sites.site = entries.site) AS login_url FROM entries`;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -277,7 +278,7 @@ async function handleHeartbeat({ site, body }, env) {
   const now = new Date().toISOString();
   await env.DB.prepare(
     `UPDATE sites SET last_seen_at = ?2, last_heartbeat_at = ?2, plugin_version = ?3, gf_version = ?4,
-            spam_tools = ?5, entries_last_24h = ?6, spam_last_24h = ?7, unsent = ?8,
+            spam_tools = ?5, entries_last_24h = ?6, spam_last_24h = ?7, unsent = ?8, login_url = ?9,
             first_seen_at = COALESCE(first_seen_at, ?2)
      WHERE site = ?1`
   )
@@ -290,6 +291,7 @@ async function handleHeartbeat({ site, body }, env) {
       toNonNegInt(body.entries_last_24h),
       toNonNegInt(body.spam_last_24h),
       toNonNegInt(body.unsent),
+      ownUrl(str(body.login_url), site),
     )
     .run();
   return json({ ok: true });
@@ -592,6 +594,13 @@ function json(data, status = 200) {
 }
 
 /** Lowercase host, no scheme, path, port or leading www. */
+// A web address on the site itself, or null.
+function ownUrl(value, site) {
+  if (!value || value.length > 500 || !URL.canParse(value)) return null;
+  const u = new URL(value);
+  return /^https?:$/.test(u.protocol) && normalizeSite(u.hostname) === site ? u.href : null;
+}
+
 export function normalizeSite(input) {
   let s = String(input || '').trim().toLowerCase();
   s = s.replace(/^[a-z]+:\/\//, '').split('/')[0].split(':')[0].replace(/^www\./, '');

@@ -202,6 +202,14 @@ check('rescued entry leaves to_rescue', !r.data?.to_rescue?.some((e) => e.id ===
   check('a late resend cannot bring it back', late.status === 200 && gone(e) && e.gf_status === 'deleted', JSON.stringify(e));
 }
 
+// Moved login page: comes with the site's entries, only if it's on the site itself
+for (const [url, want] of [[`https://www.${SITE}/hidden/`, `https://www.${SITE}/hidden/`], ['https://evil.example/x', null], ['javascript:alert(1)', null], [undefined, null]]) {
+  await signed('/v1/heartbeat', KEY, { site: SITE, gf_version: '3.2.3.1', login_url: url });
+  r = await call('GET', `/v1/entries?site=${SITE}`, { token: REVIEW });
+  check(`login page ${url} is kept as ${want}`, r.data?.entries?.length && r.data.entries.every((e) => e.login_url === want), JSON.stringify(r.data?.entries?.[0]?.login_url));
+}
+check('sites list leaves the login page out', !JSON.stringify((await call('GET', '/v1/sites', { token: REVIEW })).data).includes('login_url'));
+
 // 5. Sites and revocation
 r = await call('GET', '/v1/sites', { token: REVIEW });
 const s = r.data?.sites?.find((x) => x.site === SITE);
