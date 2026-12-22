@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.1.0
+ * Version:     2.2.0
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -28,7 +28,8 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.1.0' );
+define( 'CLEANPASS_VERSION', '2.2.0' );
+define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
 define( 'CLEANPASS_SENT_META', 'cleanpass_sent' );                // unix time the Worker last acknowledged the entry
@@ -228,6 +229,15 @@ function cleanpass_flush_queue() {
 
 // Every new submission, spam or not. Gravity Forms runs this hook for spam entries too.
 add_action( 'gform_after_submission', function ( $entry, $form ) {
+	try {
+		// Remember what the filter decided, so a later Not Spam knows whether the emails already went out.
+		$id = (int) rgar( $entry, 'id' );
+		if ( $id > 0 && ! gform_get_meta( $id, CLEANPASS_ORIGIN_META ) ) {
+			gform_update_meta( $id, CLEANPASS_ORIGIN_META, 'spam' === rgar( $entry, 'status' ) ? 'spam' : 'active', rgar( $entry, 'form_id' ) );
+		}
+	} catch ( \Throwable $e ) {
+		cleanpass_log( 'recording the first status: ' . $e->getMessage() );
+	}
 	try {
 		if ( cleanpass_enabled() ) {
 			cleanpass_queue( 'ingest', rgar( $entry, 'id' ) );
@@ -473,7 +483,7 @@ function cleanpass_render_settings_page() {
 		esc_html( cleanpass_current_host() )
 	);
 	printf(
-		'<tr><th scope="row">Rescue emails</th><td><label><input type="checkbox" name="resend" value="1"%s> Send the form\'s notification emails when an entry is marked Not Spam</label><p class="description">The client gets the lead email that spam filtering held back. Sent once per entry.</p></td></tr>',
+		'<tr><th scope="row">Rescue emails</th><td><label><input type="checkbox" name="resend" value="1"%s> Send the form\'s notification emails when an entry the filter caught is marked Not Spam</label><p class="description">The client gets the lead email that spam filtering held back. Sent once per entry, and never when the emails already went out at submission. You can resend them from any entry at any time.</p></td></tr>',
 		$settings['resend'] ? ' checked' : ''
 	);
 	printf(
@@ -503,36 +513,69 @@ function cleanpass_uninstall() {
 /* -------------------------------------------------------------------------- */
 
 /**
+ * Whether Gravity Forms already sent this entry's notifications when it was submitted: true, false, or
+ * null when unknown (submitted before CleanPass 2.2, with no email notes on the entry).
+ */
+function cleanpass_emailed_at_submission( $entry_id ) {
+	$first = gform_get_meta( (int) $entry_id, CLEANPASS_ORIGIN_META );
+	if ( $first ) {
+		return 'spam' !== $first;
+	}
+	// Gravity Forms leaves a "notification" note for each email it hands to the mail server.
+	if ( method_exists( 'GFFormsModel', 'get_lead_notes' ) ) {
+		foreach ( (array) GFFormsModel::get_lead_notes( (int) $entry_id ) as $note ) {
+			if ( isset( $note->note_type ) && 'notification' === $note->note_type && ( ! isset( $note->sub_type ) || 'error' !== $note->sub_type ) ) {
+				return true;
+			}
+		}
+	}
+	return null;
+}
+
+/**
  * Sends the form's "form_submission" notifications for an entry that was just marked Not Spam,
- * so the client gets the lead email they missed. Runs once per entry and leaves an entry note.
- * Works on every site with the plugin installed, even before a key is saved.
+ * so the client gets the lead email they missed. Runs once per entry, and not at all when the emails
+ * already went out at submission. Works on every site with the plugin installed, even before a key is saved.
  */
 function cleanpass_send_rescue_notifications( $entry_id ) {
-	if ( ! cleanpass_resend_enabled() ) {
+	if ( ! cleanpass_resend_enabled() || ! class_exists( 'GFAPI' ) || gform_get_meta( $entry_id, CLEANPASS_RESCUE_META ) ) {
 		return false;
 	}
-	if ( ! class_exists( 'GFAPI' ) || gform_get_meta( $entry_id, CLEANPASS_RESCUE_META ) ) {
+	if ( true === cleanpass_emailed_at_submission( $entry_id ) ) {
 		return false;
 	}
 	$entry = GFAPI::get_entry( $entry_id );
 	if ( is_wp_error( $entry ) || 'active' !== rgar( $entry, 'status' ) ) {
 		return false;
 	}
-	$form = GFAPI::get_form( $entry['form_id'] );
+	return cleanpass_send_notifications( $entry, 'Marked Not Spam by %s.' );
+}
+
+/** Sends the submission notifications now and leaves an entry note. $why is the note's opening, with %s for the person. */
+function cleanpass_send_notifications( $entry, $why ) {
+	$entry_id = (int) $entry['id'];
+	$form     = GFAPI::get_form( $entry['form_id'] );
 	if ( ! $form ) {
 		return false;
 	}
 
 	// Mark first so a double click or a bulk action re-firing the hook can never send twice.
+	$previous = gform_get_meta( $entry_id, CLEANPASS_RESCUE_META );
 	gform_update_meta( $entry_id, CLEANPASS_RESCUE_META, time(), $entry['form_id'] );
 
+	$entry['status'] = 'active'; // for this call only, so nothing skips the email because the entry sits in spam
 	$sent = GFAPI::send_notifications( $form, $entry, 'form_submission' );
 	$ids  = is_array( $sent ) ? implode( ', ', $sent ) : '';
+	if ( ! $ids && $previous ) {
+		gform_update_meta( $entry_id, CLEANPASS_RESCUE_META, $previous, $entry['form_id'] );
+	} elseif ( ! $ids ) {
+		gform_delete_meta( $entry_id, CLEANPASS_RESCUE_META ); // nothing went out, so don't claim it did
+	}
 	$user = wp_get_current_user();
 	$who  = ( $user && $user->exists() ) ? $user->display_name : 'CleanPass';
-	$note = $ids
-		? sprintf( 'Marked Not Spam by %s. CleanPass sent the submission notifications (IDs: %s).', $who, $ids )
-		: sprintf( 'Marked Not Spam by %s. CleanPass found no submission notifications to send.', $who );
+	$note = sprintf( $why, $who ) . ( $ids
+		? sprintf( ' CleanPass sent the submission notifications (IDs: %s).', $ids )
+		: ' CleanPass found no submission notifications to send.' );
 
 	if ( method_exists( 'GFAPI', 'add_note' ) ) {
 		GFAPI::add_note( $entry_id, 0, 'CleanPass', $note );
@@ -542,7 +585,7 @@ function cleanpass_send_rescue_notifications( $entry_id ) {
 	return (bool) $ids;
 }
 
-/** When CleanPass sent this entry's notifications after a rescue, as ISO 8601 UTC, or null. */
+/** When CleanPass last sent this entry's notifications (rescue or resend), as ISO 8601 UTC, or null. */
 function cleanpass_notified_iso( $entry_id ) {
 	$t = (int) gform_get_meta( (int) $entry_id, CLEANPASS_RESCUE_META );
 	return $t ? gmdate( 'Y-m-d\TH:i:s\Z', $t ) : null;
@@ -593,9 +636,9 @@ function cleanpass_submission_notifications( $form, $entry ) {
 /**
  * Where each half of the rescue stands.
  * marked:   done | todo (spam) | trash
- * notified: done | todo | none (form has no submission notifications) | off (resend turned off) | unknown
- *           (active entry CleanPass never sent for: either it was never spam and GF sent them at submission,
- *           or it was rescued before this plugin was installed)
+ * notified: done (CleanPass sent them) | original (Gravity Forms sent them at submission) | todo |
+ *           none (form has no submission notifications) | off (rescue emails turned off) |
+ *           unknown (active entry from before CleanPass 2.2 with no record either way)
  */
 function cleanpass_rescue_state( $entry, $form ) {
 	$status = rgar( $entry, 'status' );
@@ -604,10 +647,14 @@ function cleanpass_rescue_state( $entry, $form ) {
 		$notified = 'none';
 	} elseif ( cleanpass_notified_iso( $entry['id'] ) ) {
 		$notified = 'done';
+	} elseif ( true === cleanpass_emailed_at_submission( $entry['id'] ) ) {
+		$notified = 'original';
 	} elseif ( ! cleanpass_resend_enabled() ) {
 		$notified = 'off';
+	} elseif ( 'done' === $marked && null === cleanpass_emailed_at_submission( $entry['id'] ) ) {
+		$notified = 'unknown';
 	} else {
-		$notified = 'done' === $marked ? 'unknown' : 'todo';
+		$notified = 'todo';
 	}
 	return array( 'marked' => $marked, 'notified' => $notified );
 }
@@ -629,7 +676,6 @@ add_action( 'admin_post_cleanpass_rescue', function () {
 	}
 
 	$before = (string) rgar( $entry, 'status' );
-	$force  = ! empty( $_POST['send_anyway'] );
 	$error  = '';
 	try {
 		// Step 1: Not Spam. This fires gform_update_status, whose handler sends the notifications for a
@@ -637,9 +683,9 @@ add_action( 'admin_post_cleanpass_rescue', function () {
 		if ( 'active' !== $before ) {
 			GFAPI::update_entry_property( $entry_id, 'status', 'active' );
 		}
-		// Step 2: notifications, for the cases the hook doesn't cover (restored from trash, or an active
-		// entry someone confirmed never got them). Never sends twice: the function checks its own marker.
-		if ( 'spam' !== $before && ( 'trash' === $before || $force ) ) {
+		// Step 2: notifications, for the case the hook doesn't cover (restored from trash). Never sends
+		// twice: the function checks its own marker and whether they went out at submission.
+		if ( 'trash' === $before ) {
 			cleanpass_send_rescue_notifications( $entry_id );
 		}
 		if ( cleanpass_enabled() ) {
@@ -654,6 +700,36 @@ add_action( 'admin_post_cleanpass_rescue', function () {
 		array( 'page' => 'cleanpass-rescue', 'entry' => $entry_id, 'done' => $error ? 'error' : '1' ),
 		admin_url( 'admin.php' )
 	) );
+	exit;
+} );
+
+// Resend the notification emails for any entry, whatever its status and however often. Changes nothing else.
+add_action( 'admin_post_cleanpass_resend', function () {
+	$entry_id = isset( $_POST['entry'] ) ? absint( $_POST['entry'] ) : 0;
+	check_admin_referer( 'cleanpass_resend_' . $entry_id );
+	if ( ! cleanpass_can_rescue() || ! class_exists( 'GFAPI' ) ) {
+		wp_die( 'You are not allowed to resend form notifications.', 403 );
+	}
+	$entry = GFAPI::get_entry( $entry_id );
+	if ( is_wp_error( $entry ) ) {
+		wp_die( 'That form entry no longer exists.', 404 );
+	}
+	$done = 'resent';
+	try {
+		if ( time() - (int) gform_get_meta( $entry_id, CLEANPASS_RESCUE_META ) < 10 ) {
+			$done = 'justsent'; // a double click
+		} elseif ( ! cleanpass_send_notifications( $entry, 'Notifications resent by %s.' ) ) {
+			$done = 'nothing';
+		} elseif ( cleanpass_enabled() ) {
+			// Same status before and after: this only tells the dashboard when the emails went out.
+			$status = (string) rgar( $entry, 'status' );
+			cleanpass_queue( 'status', $entry_id, array( 'status' => $status, 'previous' => $status ) );
+		}
+	} catch ( \Throwable $e ) {
+		$done = 'error';
+		cleanpass_log( 'resend, entry ' . $entry_id . ': ' . $e->getMessage() );
+	}
+	wp_safe_redirect( add_query_arg( array( 'page' => 'cleanpass-rescue', 'entry' => $entry_id, 'done' => $done ), admin_url( 'admin.php' ) ) );
 	exit;
 } );
 
@@ -678,6 +754,7 @@ function cleanpass_steps_html( $entry, $form ) {
 	);
 	$notif = array(
 		'done'    => array( 'done', '<strong>Notification emails sent</strong>' . ( $when ? ' ' . esc_html( get_date_from_gmt( str_replace( array( 'T', 'Z' ), array( ' ', '' ), $when ), 'M j, Y g:i a' ) ) : '' ) ),
+		'original' => array( 'done', '<strong>Notification emails</strong> already went out when the form was submitted' ),
 		'todo'    => array( 'todo', '<strong>Send the notification emails</strong> the client missed' ),
 		'none'    => array( 'na', 'No notification emails to send: this form has no submission notifications' ),
 		'off'     => array( 'na', 'Notification emails are turned off for rescues on this site (Forms &rarr; CleanPass)' ),
@@ -694,7 +771,7 @@ function cleanpass_render_rescue_page() {
 	}
 	$entry_id = isset( $_GET['entry'] ) ? absint( $_GET['entry'] ) : 0;
 	$entry    = class_exists( 'GFAPI' ) ? GFAPI::get_entry( $entry_id ) : new WP_Error( 'no_gf', 'Gravity Forms is not active.' );
-	echo '<div class="wrap"><h1>Rescue form entry</h1>';
+	echo '<div class="wrap"><h1>CleanPass: form entry</h1>';
 	if ( is_wp_error( $entry ) ) {
 		echo '<div class="notice notice-error"><p>' . esc_html( 'Entry ' . $entry_id . ' was not found on this site. It may have been deleted.' ) . '</p></div></div>';
 		return;
@@ -704,13 +781,20 @@ function cleanpass_render_rescue_page() {
 	$done  = isset( $_GET['done'] ) ? sanitize_key( $_GET['done'] ) : '';
 	$gfurl = admin_url( sprintf( 'admin.php?page=gf_entries&view=entry&id=%d&lid=%d', $entry['form_id'], $entry['id'] ) );
 
-	if ( 'error' === $done ) {
-		echo '<div class="notice notice-error"><p>Something went wrong during the rescue. The steps below show what finished; the PHP error log has details.</p></div>';
-	} elseif ( '1' === $done ) {
-		echo '<div class="notice notice-success"><p>Rescue finished. Both steps are shown below.</p></div>';
+	$notices = array(
+		'error'    => array( 'error', 'Something went wrong. The steps below show what finished; the PHP error log has details.' ),
+		'1'        => array( 'success', 'Rescue finished. Both steps are shown below.' ),
+		'resent'   => array( 'success', 'Notification emails sent.' ),
+		'justsent' => array( 'warning', 'These emails were sent a few seconds ago, so they were not sent again.' ),
+		'nothing'  => array( 'warning', 'No emails were sent: none of the form\'s notifications applied to this entry.' ),
+	);
+	if ( isset( $notices[ $done ] ) ) {
+		printf( '<div class="notice notice-%s"><p>%s</p></div>', esc_attr( $notices[ $done ][0] ), esc_html( $notices[ $done ][1] ) );
 	}
 
-	echo '<p style="max-width:720px">A rescue has two steps: marking the entry <strong>Not Spam</strong> here, and sending the form\'s <strong>notification emails</strong> so the client gets the lead they missed. The button does both.</p>';
+	if ( 'done' !== $st['marked'] ) {
+		echo '<p style="max-width:720px">A rescue has two steps: marking the entry <strong>Not Spam</strong> here, and making sure the client got the form\'s <strong>notification emails</strong>. The rescue button does whatever is left.</p>';
+	}
 
 	// Entry summary
 	$fields = cleanpass_build_payload( $entry, $form )['fields'];
@@ -727,35 +811,38 @@ function cleanpass_render_rescue_page() {
 	echo '<div style="background:#fff;border:1px solid #c3c4c7;padding:16px 20px;max-width:720px">';
 	echo cleanpass_steps_html( $entry, $form ); // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped parts
 
-	$notifications = cleanpass_submission_notifications( $form, $entry );
-	if ( $notifications && in_array( $st['notified'], array( 'todo', 'unknown' ), true ) ) {
-		echo '<p style="margin:12px 0 4px"><strong>Emails that will be sent:</strong></p><ul style="margin:0 0 0 18px;list-style:disc">';
-		foreach ( $notifications as $n ) {
-			printf( '<li>%s &rarr; %s%s</li>', esc_html( $n['name'] ), esc_html( $n['to'] ), $n['conditional'] ? ' <em>(only if its conditions match)</em>' : '' );
-		}
-		echo '</ul>';
-	}
-
-	$needs_mark   = 'done' !== $st['marked'];
-	$needs_notify = in_array( $st['notified'], array( 'todo', 'unknown' ), true );
-	if ( $needs_mark || $needs_notify ) {
-		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:16px">';
-		echo '<input type="hidden" name="action" value="cleanpass_rescue"><input type="hidden" name="entry" value="' . (int) $entry['id'] . '">';
-		wp_nonce_field( 'cleanpass_rescue_' . $entry['id'] );
-		if ( 'unknown' === $st['notified'] ) {
-			echo '<p><label><input type="checkbox" name="send_anyway" value="1" required> I checked: the client never got this entry\'s notification emails. Send them now.</label></p>';
-			$label = 'Send notification emails';
-		} elseif ( $needs_mark && 'todo' === $st['notified'] ) {
+	if ( 'done' !== $st['marked'] ) {
+		if ( 'todo' === $st['notified'] ) {
 			$label = 'Rescue: mark Not Spam and send notifications';
 		} else {
 			$label = 'trash' === $st['marked'] ? 'Restore and mark Not Spam' : 'Mark Not Spam';
 		}
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin-top:16px">';
+		echo '<input type="hidden" name="action" value="cleanpass_rescue"><input type="hidden" name="entry" value="' . (int) $entry['id'] . '">';
+		wp_nonce_field( 'cleanpass_rescue_' . $entry['id'] );
 		submit_button( $label, 'primary', 'submit', false );
 		echo '</form>';
-	} else {
-		echo '<p style="margin-bottom:0"><strong>Nothing left to do.</strong></p>';
 	}
-	echo '</div></div>';
+	echo '</div>';
+
+	// Send or resend the emails, any time
+	$notifications = cleanpass_submission_notifications( $form, $entry );
+	if ( $notifications ) {
+		$again = in_array( $st['notified'], array( 'done', 'original' ), true );
+		$label = $again ? 'Resend notification emails' : 'Send notification emails';
+		echo '<div id="cleanpass-emails" style="background:#fff;border:1px solid #c3c4c7;padding:16px 20px;max-width:720px;margin-top:16px">';
+		echo '<p style="margin-top:0"><strong>Notification emails</strong></p><ul style="margin:0 0 12px 18px;list-style:disc">';
+		foreach ( $notifications as $n ) {
+			printf( '<li>%s &rarr; %s%s</li>', esc_html( $n['name'] ), esc_html( $n['to'] ), $n['conditional'] ? ' <em>(only if its conditions match)</em>' : '' );
+		}
+		echo '</ul>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" onsubmit="return confirm(\'Send these emails now? Everyone listed gets them' . ( $again ? ' again' : '' ) . '.\')">';
+		echo '<input type="hidden" name="action" value="cleanpass_resend"><input type="hidden" name="entry" value="' . (int) $entry['id'] . '">';
+		wp_nonce_field( 'cleanpass_resend_' . $entry['id'] );
+		submit_button( $label, 'secondary', 'submit', false );
+		echo '</form><p class="description" style="margin-bottom:0">Sends the emails only. The entry\'s status stays as it is.</p></div>';
+	}
+	echo '</div>';
 }
 
 // The same two steps in a box on the Gravity Forms entry screen.
@@ -764,7 +851,7 @@ add_filter( 'gform_entry_detail_meta_boxes', function ( $boxes, $entry, $form ) 
 		return $boxes;
 	}
 	$boxes['cleanpass_rescue'] = array(
-		'title'    => 'LifeX rescue',
+		'title'    => 'CleanPass',
 		'context'  => 'side',
 		'callback' => function ( $args ) {
 			try {
@@ -772,8 +859,15 @@ add_filter( 'gform_entry_detail_meta_boxes', function ( $boxes, $entry, $form ) 
 				$form  = $args['form'];
 				$st    = cleanpass_rescue_state( $entry, $form );
 				echo cleanpass_steps_html( $entry, $form ); // phpcs:ignore WordPress.Security.EscapeOutput
-				if ( 'done' !== $st['marked'] || 'todo' === $st['notified'] ) {
+				if ( 'done' !== $st['marked'] ) {
 					printf( '<p><a class="button button-primary" href="%s">Rescue this entry</a></p>', esc_url( cleanpass_rescue_url( $entry['id'] ) ) );
+				}
+				if ( 'none' !== $st['notified'] ) {
+					printf(
+						'<p><a class="button" href="%s">%s</a></p>',
+						esc_url( cleanpass_rescue_url( $entry['id'] ) . '#cleanpass-emails' ),
+						in_array( $st['notified'], array( 'done', 'original' ), true ) ? 'Resend notification emails' : 'Send notification emails'
+					);
 				}
 			} catch ( \Throwable $e ) {
 				cleanpass_log( 'entry box: ' . $e->getMessage() );

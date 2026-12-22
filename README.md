@@ -90,12 +90,12 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.1.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.2.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
 - **CleanPass key:** write-only. The page never shows it again; paste a new key to replace it, or remove it. Deleting the plugin deletes the key.
-- **Rescue emails:** send the form's notification emails when an entry is marked Not Spam (on by default).
+- **Rescue emails:** send the form's notification emails when an entry the filter caught is marked Not Spam (on by default).
 - **Environments:** also send when `WP_ENVIRONMENT_TYPE` is not `production` (off by default).
 
 The Worker address is built in. Saving a key also records the site's address (without `www.`), which is the name the site reports as. If the site's address later changes, as on a staging copy made from the live database, sending pauses and the Plugins screen says why. A live site that moved needs a key issued for its new name.
@@ -117,15 +117,16 @@ What it does:
 - Password, credit card, captcha, honeypot, and layout fields are never sent.
 - It only sends when `WP_ENVIRONMENT_TYPE` is `production` (or unset), so staging copies stay quiet.
 - On `403 site_revoked` it stops sending, logs it, and shows an admin notice until a different key is set. Repeated `401`s show a warning notice.
-- Not Spam still sends the form's submission notifications once, with an entry note, even before the Worker constants are set.
+- Not Spam sends the form's submission notifications once, with an entry note, even before a key is saved. It sends nothing if they already went out at submission: the plugin records whether the filter caught each new entry (`cleanpass_first_status`), and for older entries looks for Gravity Forms' own email notes.
 
 ### Rescue: two steps, one click
 
 A rescue is two things: marking the entry **Not Spam** on the site, and sending the form's **notification emails** the client missed. The plugin bundles them:
 
 - **Gravity Forms' own Not Spam** (single or bulk) does both: the status change triggers the notifications.
-- **Rescue page** `wp-admin/admin.php?page=cleanpass-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. For an active entry CleanPass never sent emails for, it asks for confirmation first, since Gravity Forms already sent them if it was never spam. It needs the `gravityforms_edit_entries` capability.
-- **Entry box:** each Gravity Forms entry screen gets a "LifeX rescue" box showing both steps, with a link to the rescue page while anything is left.
+- **Rescue page** `wp-admin/admin.php?page=cleanpass-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. It needs the `gravityforms_edit_entries` capability.
+- **Entry box:** each Gravity Forms entry screen gets a "CleanPass" box showing both steps, with a rescue button while the entry is in Spam or Trash.
+- **Resend any time:** the rescue page and the entry box have a button to send the notification emails again, for any entry in any status. It asks first, lists who gets them, and changes nothing else.
 - **Dashboard:** the plugin reports when it sent the emails (`notified_at`), so the dashboard shows both steps per entry, links to the rescue page ("rescue on site"), and can filter for "rescued, emails not sent".
 
 
