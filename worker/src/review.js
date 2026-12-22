@@ -7,6 +7,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { fieldsForClaude, keepField, keepNote, mask, pageOnly } from './trim.js';
+import { reviewModel, waitingTests, testRepeats, saveTestVerdict, countTestAttempt } from './test-set.js';
 
 const MAX_ATTEMPTS = 3;   // after this many unusable answers an entry becomes "unsure", so a person sees it
 const CONCURRENCY = 5;
@@ -66,7 +67,7 @@ export function describe(e, repeats = {}) {
     submitted_at: e.submitted_at,
     fields: fieldsForClaude((e.fields || []).map((f) => ({ ...f, label: String(f.label ?? ''), type: String(f.type ?? ''), value: String(f.value ?? '') })).filter(keepField)),
     spam_filter: {
-      decision: e.initial_status === 'spam' ? 'marked it spam' : 'let it through',
+      decision: { spam: 'marked it spam', active: 'let it through' }[e.initial_status] || 'not known',
       tools: e.spam_tools || [],
       notes: (e.notes || []).filter(keepNote).slice(0, 5).map((n) => mask(n.text)),
     },
@@ -76,7 +77,7 @@ export function describe(e, repeats = {}) {
 
 /** Ask Claude about one entry. Throws UnusableAnswer when there is a reply but no verdict in it. */
 export async function judge(env, entry, repeats) {
-  const model = env.REVIEW_MODEL || 'claude-haiku-5-5';
+  const model = reviewModel(env);
   const msg = await client(env).messages.create({
     model,
     max_tokens: 4000, // room for thinking as well as the short answer
@@ -111,6 +112,26 @@ export async function runReview(env, hydrate) {
   ).bind(limit).all();
   const entries = results.map(hydrate);
 
+  let outage = await reviewAll(entries, async (e) => {
+    const r = await judge(env, e, await repeatsFor(env, e));
+    // The guard keeps a verdict that arrived in the meantime.
+    await env.DB.prepare(
+      `UPDATE entries SET verdict = ?2, verdict_reason = ?3, verdict_by = ?4, verdict_at = ?5
+       WHERE id = ?1 AND verdict = 'pending' AND gf_status != 'deleted'`
+    ).bind(e.id, r.verdict, r.reason, r.model, now()).run();
+  }, (id) => countAttempt(env, id, now()));
+
+  // New entries come first. Whatever room is left in this run goes to the test set, if there is one.
+  if (!outage && entries.length < limit) {
+    outage = await reviewAll(await waitingTests(env, limit - entries.length),
+      async (e) => saveTestVerdict(env, e.id, await judge(env, e, await testRepeats(env, e))),
+      (id) => countTestAttempt(env, id, MAX_ATTEMPTS));
+  }
+  return saveState(env, now(), outage);
+}
+
+/** Reviews a few entries at a time and returns the error that stopped it, if any. */
+async function reviewAll(entries, review, failed) {
   let done = 0;
   let outage = null;
   const unusable = [];
@@ -118,12 +139,7 @@ export async function runReview(env, hydrate) {
   for (let i = 0; i < entries.length && !outage; i += CONCURRENCY) {
     await Promise.all(entries.slice(i, i + CONCURRENCY).map(async (e) => {
       try {
-        const r = await judge(env, e, await repeatsFor(env, e));
-        // The guard keeps a verdict that arrived in the meantime.
-        await env.DB.prepare(
-          `UPDATE entries SET verdict = ?2, verdict_reason = ?3, verdict_by = ?4, verdict_at = ?5
-           WHERE id = ?1 AND verdict = 'pending' AND gf_status != 'deleted'`
-        ).bind(e.id, r.verdict, r.reason, r.model, now()).run();
+        await review(e);
         done++;
       } catch (err) {
         if (err instanceof UnusableAnswer) unusable.push(e.id);
@@ -138,9 +154,9 @@ export async function runReview(env, hydrate) {
     if (done) unusable.push(...rejected.map(([id]) => id));
     else outage = outage || errorCode(rejected[0][1]);
   }
-  for (const id of unusable) await countAttempt(env, id, now());
+  for (const id of unusable) await failed(id);
   if (entries.length) console.log(`Reviewed ${done} of ${entries.length}${outage ? `, stopped: ${outage}` : ''}`);
-  return saveState(env, now(), outage);
+  return outage;
 }
 
 async function repeatsFor(env, e) {

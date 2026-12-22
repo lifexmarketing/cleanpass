@@ -20,6 +20,8 @@
  *   GET   /v1/entries/:id        one entry
  *   PATCH /v1/entries/:id        record a verdict (once; a second write needs "override": true)
  *   POST  /v1/entries/:id/settle  a person agrees with where the entry is, whatever Claude said
+ *   GET   /v1/test/next, /v1/test/summary, /v1/test/entries/:id; POST /v1/test/entries/:id/answer, /v1/test/clear
+ *                              testing Claude's judgement on past entries (see test-set.js)
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
  *   GET   /v1/summary            counts for a quick glance, and whether the review is running
@@ -30,6 +32,7 @@
  */
 
 import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
+import { addTestEntries, nextTest, getTest, answerTest, testSummary, clearTest, purgeTest } from './test-set.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -84,6 +87,7 @@ async function route(request, env) {
   // Signed, site-originated calls
   if (method === 'POST' && path === '/v1/ingest') return handleIngest(await verifySigned(request, env), env);
   if (method === 'POST' && path === '/v1/status') return handleStatus(await verifySigned(request, env), env);
+  if (method === 'POST' && path === '/v1/test-entries') return json(await addTestEntries(await verifySigned(request, env), env, cleanEntry));
   if (method === 'POST' && path === '/v1/heartbeat') return handleHeartbeat(await verifySigned(request, env), env);
 
   // Admin
@@ -104,6 +108,18 @@ async function route(request, env) {
     if (method === 'GET' && path === '/v1/sites') return listSites(env);
     if (method === 'GET' && path === '/v1/summary') return summary(env);
     if (method === 'POST' && path === '/v1/review/test') return testReview(request, env);
+    if (path.startsWith('/v1/test/')) {
+      if (method === 'GET' && path === '/v1/test/next') return json(await nextTest(env));
+      if (method === 'GET' && path === '/v1/test/summary') return json(await testSummary(env));
+      if (method === 'POST' && path === '/v1/test/clear') return json(await clearTest(env));
+      const t = path.match(/^\/v1\/test\/entries\/(\d+)(\/answer)?$/);
+      if (t && !t[2] && method === 'GET') return found(await getTest(Number(t[1]), env));
+      if (t && t[2] && method === 'POST') {
+        const body = await request.json().catch(() => null);
+        if (!['lead', 'junk', 'unsure'].includes(body?.answer)) throw new HttpError(400, 'answer must be lead, junk or unsure');
+        return found(await answerTest(Number(t[1]), body.answer, clip(String(body.by || 'unknown'), 100), env));
+      }
+    }
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
     if (m && method === 'PATCH') return patchEntry(Number(m[1]), request, env);
@@ -155,8 +171,8 @@ async function verifySigned(request, env) {
   return { site, body };
 }
 
-async function handleIngest({ site, body }, env) {
-  const e = body.entry;
+/** Checks and trims an entry sent by a site. */
+function cleanEntry(e) {
   if (!e || typeof e !== 'object') throw new HttpError(400, 'missing_entry');
   const entryId = toPosInt(e.entry_id);
   const formId = toPosInt(e.form_id);
@@ -192,6 +208,11 @@ async function handleIngest({ site, body }, env) {
     : [];
   const tools = Array.isArray(e.spam_tools) ? e.spam_tools.slice(0, 10).map((t) => clip(String(t), 50)) : [];
 
+  return { e, entryId, formId, status, known, initial, sent, fields, notes, tools };
+}
+
+async function handleIngest({ site, body }, env) {
+  const { e, entryId, formId, status, known, initial, sent, fields, notes, tools } = cleanEntry(body.entry);
   const now = new Date().toISOString();
   // A guessed initial_status is set on first insert only, so a later rescue never rewrites what the filter
   // decided. One the site states outright replaces an earlier guess.
@@ -266,6 +287,7 @@ async function handleStatus({ site, body }, env) {
               email_domain = NULL, verdict_reason = NULL
        WHERE site = ?1 AND entry_id = ?2`
     ).bind(site, entryId).run();
+    await purgeTest(env, 'site = ?1 AND entry_id = ?2', [site, entryId]);
   }
 
   await touchSite(env, site, now);
@@ -571,6 +593,7 @@ async function purgeOld(env) {
   const days = Number(env.RETENTION_DAYS || 45);
   const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString();
   const res = await env.DB.prepare('DELETE FROM entries WHERE received_at < ?1').bind(cutoff).run();
+  await purgeTest(env, 'received_at < ?1', [cutoff]);
   console.log(`Purged ${res.meta ? res.meta.changes : '?'} entries older than ${days} days`);
 }
 
@@ -581,6 +604,11 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+function found(row) {
+  if (!row) throw new HttpError(404, 'not_found');
+  return json(row);
 }
 
 function json(data, status = 200) {

@@ -109,6 +109,54 @@ check('a run is limited to 10 entries', seen.length === 10, seen.length);
 await signed('/v1/ingest', { site: SITE, entry: { entry_id: 1, form_id: 1, form_title: 'Contact', status: 'spam', fields: [], notes: [] } });
 check('a resent entry keeps its verdict', (await rows())[1].verdict === 'lead');
 
+// The test set: reviewed blind, in its own tables
+{
+  const at = '2026-03-01T12:00:00Z';
+  const past = (entry_id, message, extra) => ({ entry_id, form_id: 1, form_title: 'Contact', submitted_at: at, source_url: `https://${SITE}/`, ip: '203.0.113.50', status: 'active', notes: [],
+    fields: [{ label: 'Name', type: 'name', value: 'Lee Park' }, { label: 'Message', type: 'textarea', value: message }], ...extra });
+  const T = (method, path, body) => call(method, `/v1/test/${path}`, REVIEW, body);
+  const liveBefore = (await call('GET', '/v1/entries?limit=1', REVIEW)).data.total;
+  await signed('/v1/test-entries', { site: SITE, entries: [
+    past(500, 'BLIND-A quote please', { status: 'spam', notes: [
+      { type: 'user', by: 'Akismet', date: '2026-03-01 12:00:03', text: 'FILTER-NOTE' }, { type: 'user', by: 'Jo', date: '2026-03-01 12:01:00', text: 'HUMAN-EARLY', person: true },
+      { type: 'user', by: 'Akismet', date: '2026-03-02 09:00:00', text: 'HUMAN-LATER marked as spam' }] }),
+    past(501, 'BLIND-B CASE-junk', { initial_status: 'active', status: 'spam' }),
+    past(502, 'BLIND-C CASE-garbled', { initial_status: 'spam', status: 'spam' }),
+  ] });
+  let n = await T('GET', 'next');
+  check('test: nothing to answer until Claude has reviewed', n.data.entry === null && n.data.progress.total === 3 && n.data.progress.reviewed === 0, n.data);
+  seen.length = 0;
+  while ((await summary()).waiting) await runAndWait(); // live entries come first
+  await runAndWait(); await runAndWait(); await runAndWait();
+  const a = seen.find((x) => x.text.includes('BLIND-A')).text, b = seen.find((x) => x.text.includes('BLIND-B')).text;
+  check('test: Claude sees the filter note but no sign of a person', a.includes('FILTER-NOTE') && !/HUMAN/.test(a) && a.includes('"decision": "not known"'), a);
+  check('test: a later move to spam is not shown', b.includes('let it through') && !b.includes('marked it spam') && !/gf_status|"status"/.test(b), b);
+  check('test: each reviewed once, unusable ones given up after three', seen.filter((x) => x.text.includes('BLIND-A')).length === 1 && seen.filter((x) => x.text.includes('BLIND-C')).length === 3, seen.length);
+  n = await T('GET', 'next');
+  check('test: the question gives nothing away', n.data.entry && n.data.progress.reviewed === 3 && !/verdict|gf_status|initial_status|notes|HUMAN|FILTER|admin_url/.test(JSON.stringify(n.data.entry)), n.data);
+  const order = [];
+  for (const wanted of ['lead', 'lead', 'lead']) {
+    const q = (await T('GET', 'next')).data.entry;
+    const peek = (await T('GET', `entries/${q.id}`)).data.entry;
+    const r2 = (await T('POST', `entries/${q.id}/answer`, { answer: wanted, by: 'a@example.com' })).data.entry;
+    order.push([peek.verdict, r2.verdict, r2.gf_status, r2.later_notes?.length, r2.answered_by]);
+  }
+  check('test: answering reveals the verdict and what happened', order.every((o) => o[0] === undefined && o[1] && o[2] === 'spam' && o[4] === 'a@example.com') && order.some((o) => o[3] === 2), order);
+  const score = (await T('GET', 'summary')).data;
+  const cell = (x, y) => score.grid.find((g) => g.answer === x && g.verdict === y)?.n || 0;
+  check('test: scorecard counts and lists the missed lead first', cell('lead', 'lead') === 1 && cell('lead', 'junk') === 1 && cell('lead', 'unsure') === 1 && score.differ.length === 2 && score.differ[0].verdict === 'junk', score.grid);
+  await signed('/v1/test-entries', { site: SITE, entries: [past(501, 'x', { initial_status: 'active', status: 'trash' })] });
+  const again = (await T('GET', `entries/${score.differ[0].id}`)).data.entry;
+  check('test: sending again keeps verdict and answer', again.answer === 'lead' && again.verdict === 'junk' && again.gf_status === 'trash', again);
+  check('test: bad answers and missing entries refused', (await T('POST', `entries/${again.id}/answer`, { answer: 'x' })).status === 400 && (await T('POST', 'entries/99999/answer', { answer: 'lead' })).status === 404 && (await call('GET', '/v1/test/next', 'wrong')).status === 401);
+  const f = (await call('GET', '/v1/findings?hours=24', REVIEW)).data;
+  check('test: stays off the dashboard and the report', (await call('GET', '/v1/entries?limit=1', REVIEW)).data.total === liveBefore && !JSON.stringify(f).includes('BLIND'));
+  await signed('/v1/status', { site: SITE, entry_id: 500, status: 'deleted', previous_status: 'spam' }).catch(() => {});
+  check('test: deleting on the site removes it here', (await T('GET', 'summary')).data.progress.total === 2);
+  await T('POST', 'clear');
+  check('test: clearing removes everything', (await T('GET', 'summary')).data.progress.total === 0 && (await call('GET', '/v1/entries?limit=1', REVIEW)).data.total === liveBefore);
+}
+
 const before = (await summary()).by_verdict;
 const t = await call('POST', '/v1/review/test', REVIEW, { entry: { site: 'x.test', fields: [{ label: 'Message', type: 'textarea', value: 'CASE-junk' }] } });
 check('test endpoint answers and stores nothing', t.status === 200 && t.data.verdict === 'junk' && JSON.stringify((await summary()).by_verdict) === JSON.stringify(before), t);

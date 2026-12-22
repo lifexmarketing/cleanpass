@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.4.0
+ * Version:     2.5.0
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -29,7 +29,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.4.0' );
+define( 'CLEANPASS_VERSION', '2.5.0' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -39,6 +39,7 @@ define( 'CLEANPASS_RESCUE_META', 'cleanpass_rescue_notified' );
 define( 'CLEANPASS_STATE_OPTION', 'cleanpass_state' );    // revoked flag, last error, failed deletes
 define( 'CLEANPASS_SWEEP_DAYS', 14 );
 define( 'CLEANPASS_SWEEP_MAX_SCAN', 3000 );
+define( 'CLEANPASS_SAMPLE_SIZE', 50 ); // past entries sent for a test of Claude's judgement
 define( 'CLEANPASS_TIMEOUT', 5 );
 
 /** Field types that never leave the site. */
@@ -413,7 +414,7 @@ add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), function ( $li
 	return $links;
 } );
 
-/** Saves the settings form. do=save (key and choices), do=test (heartbeat), do=remove (forget the key). */
+/** Saves the settings form. do=save (key and choices), do=test (heartbeat), do=sample (test entries), do=remove (forget the key). */
 add_action( 'admin_post_cleanpass_settings', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
 		wp_die( 'You are not allowed to change the CleanPass settings.', 403 );
@@ -421,8 +422,16 @@ add_action( 'admin_post_cleanpass_settings', function () {
 	check_admin_referer( 'cleanpass_settings' );
 	$do  = isset( $_POST['do'] ) ? sanitize_key( wp_unslash( $_POST['do'] ) ) : 'save';
 	$msg = 'saved';
+	$n   = array();
 
-	if ( 'remove' === $do ) {
+	if ( 'sample' === $do ) {
+		$msg = 'off';
+		if ( cleanpass_enabled() ) {
+			$r   = cleanpass_send_sample();
+			$msg = $r['failed'] ? 'sample_failed' : ( $r['sent'] ? 'sample_ok' : 'sample_none' );
+			$n   = array( 'n' => $r['sent'] );
+		}
+	} elseif ( 'remove' === $do ) {
 		cleanpass_save_settings( array( 'key' => '', 'site' => '', 'saved_at' => 0 ) );
 		wp_clear_scheduled_hook( 'cleanpass_daily' );
 		$msg = 'removed';
@@ -449,7 +458,7 @@ add_action( 'admin_post_cleanpass_settings', function () {
 			}
 		}
 	}
-	wp_safe_redirect( add_query_arg( array( 'msg' => $msg ), cleanpass_settings_url() ) );
+	wp_safe_redirect( add_query_arg( array( 'msg' => $msg ) + $n, cleanpass_settings_url() ) );
 	exit;
 } );
 
@@ -480,7 +489,11 @@ function cleanpass_render_settings_page() {
 		return $t ? esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', (int) $t ), 'M j, Y g:i a' ) ) : '&mdash;';
 	};
 	$refusal  = ! empty( $state['auth_error'] ) ? $state['auth_error'] : '';
+	$count    = isset( $_GET['n'] ) ? absint( $_GET['n'] ) : 0;
 	$messages = array(
+		'sample_ok'     => array( 'success', sprintf( 'Sent %d past entries for testing. Review them on the Test page in the LifeX panel.', $count ) ),
+		'sample_none'   => array( 'warning', 'Nothing sent: this site has no entries from the last year.' ),
+		'sample_failed' => array( 'error', sprintf( 'Only %d past entries were accepted. Click the button again to send the rest. Details are in the PHP error log.', $count ) ),
 		'saved'         => array( 'success', 'Settings saved.' ),
 		'key_ok'        => array( 'success', 'Key saved and accepted. Entries from the last ' . CLEANPASS_SWEEP_DAYS . ' days are being sent now and should reach the dashboard in a few minutes. New entries are sent as they come in.' ),
 		'key_failed'    => array( 'error', 'Key saved, but the LifeX Worker refused it' . ( $refusal ? ' (' . $refusal . ')' : '' ) . '. Check that the key was created for ' . cleanpass_site() . ' and copied in full.' ),
@@ -544,7 +557,12 @@ function cleanpass_render_settings_page() {
 		echo '<button type="submit" name="do" value="test" class="button">Test connection</button> ';
 		echo '<button type="submit" name="do" value="remove" class="button button-link-delete" onclick="return confirm(\'Remove the CleanPass key? Form entries stop being sent for review.\')">Remove key</button>';
 	}
-	echo '</p></form></div>';
+	echo '</p>';
+	if ( ! $off ) {
+		echo '<h2>Test Claude\'s judgement</h2><p style="max-width:760px">Sends up to ' . (int) CLEANPASS_SAMPLE_SIZE . ' past entries from the last year, half of them from spam and trash where there are enough, to the Test page in the LifeX panel. They stay apart from the normal reviews. Nothing changes on this site and no emails are sent.</p>';
+		echo '<p><button type="submit" name="do" value="sample" class="button">Send past entries for testing</button></p>';
+	}
+	echo '</form></div>';
 }
 
 register_uninstall_hook( __FILE__, 'cleanpass_uninstall' );
@@ -1196,6 +1214,7 @@ function cleanpass_build_payload( $entry, $form ) {
 				'type' => isset( $note->note_type ) ? $note->note_type : '',
 				'date' => isset( $note->date_created ) ? $note->date_created : '',
 				'text' => isset( $note->value ) ? wp_strip_all_tags( $note->value ) : '',
+				'person' => ! empty( $note->user_id ), // written by someone signed in, not by a filter
 			);
 		}
 	}
@@ -1314,6 +1333,53 @@ function cleanpass_sweep() {
 	if ( ! cleanpass_is_revoked() ) {
 		cleanpass_heartbeat( $failed );
 		cleanpass_update_state( array( 'last_sweep' => array( 'at' => time(), 'sent' => $sent, 'failed' => $failed ) ) );
+	}
+	return array( 'sent' => $sent, 'failed' => $failed );
+}
+
+/**
+ * Sends this site's latest entries for a test of Claude's judgement: half from spam and trash and half active
+ * where there are enough, up to a year back. The Worker keeps them apart from the dashboard's entries.
+ * Returns array( 'sent' => int, 'failed' => int ).
+ */
+function cleanpass_send_sample() {
+	$found = array();
+	foreach ( array( 'active', 'spam', 'trash' ) as $status ) {
+		$entries          = GFAPI::get_entries(
+			0,
+			array( 'status' => $status, 'start_date' => gmdate( 'Y-m-d', time() - YEAR_IN_SECONDS ) ),
+			array( 'key' => 'id', 'direction' => 'DESC', 'is_numeric' => true ),
+			array( 'offset' => 0, 'page_size' => CLEANPASS_SAMPLE_SIZE )
+		);
+		$found[ $status ] = is_wp_error( $entries ) ? array() : (array) $entries;
+	}
+	$out = array_merge( $found['spam'], $found['trash'] );
+	usort( $out, function ( $a, $b ) {
+		return (int) $b['id'] - (int) $a['id'];
+	} );
+	$half   = (int) ( CLEANPASS_SAMPLE_SIZE / 2 );
+	$n_out  = min( count( $out ), max( $half, CLEANPASS_SAMPLE_SIZE - count( $found['active'] ) ) );
+	$sample = array_merge( array_slice( $out, 0, $n_out ), array_slice( $found['active'], 0, CLEANPASS_SAMPLE_SIZE - $n_out ) );
+
+	$sent   = 0;
+	$failed = 0;
+	foreach ( array_chunk( $sample, 10 ) as $chunk ) {
+		$payload = array();
+		foreach ( $chunk as $entry ) {
+			$form = GFAPI::get_form( $entry['form_id'] );
+			if ( $form ) {
+				$payload[] = cleanpass_build_payload( $entry, $form );
+			}
+		}
+		if ( ! $payload ) {
+			continue;
+		}
+		$r = cleanpass_post( '/v1/test-entries', array( 'site' => cleanpass_site(), 'entries' => $payload ) );
+		if ( $r['ok'] ) {
+			$sent += count( $payload );
+		} else {
+			$failed += count( $payload );
+		}
 	}
 	return array( 'sent' => $sent, 'failed' => $failed );
 }
