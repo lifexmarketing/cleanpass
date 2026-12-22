@@ -7,7 +7,7 @@ WP site (CleanPass plugin) --signed POST--> Worker /v1/ingest  --> D1 (entries)
         |  status changes (spam, Not Spam, trash, delete) --> /v1/status
         |  daily sweep + heartbeat ------------------------> /v1/heartbeat
 MCP server / dashboard / review job --Bearer REVIEW_TOKEN--> /v1/queue, /v1/entries, /v1/findings, ...
-You, from a terminal ---------------Bearer ADMIN_TOKEN---> /v1/admin/sites/:site/key | revoke
+You, from a terminal ---------------Bearer ADMIN_TOKEN---> /v1/admin/sites/:site/key | revoke | remove
 ```
 
 ## What changed from v1
@@ -44,7 +44,7 @@ Check that it's up: `curl https://cleanpass.<account>.workers.dev/` returns `{"o
 
 ## 2. Test it end to end
 
-The smoke test makes a throwaway site, sends signed entries, records verdicts, reports a rescue, and revokes the site:
+The smoke test makes a throwaway site, sends signed entries, records verdicts, reports a rescue, and removes the site:
 
 ```bash
 BASE=https://cleanpass.<account>.workers.dev ADMIN_TOKEN=... REVIEW_TOKEN=... npm test
@@ -65,6 +65,10 @@ curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
 # Shut a site off
 curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
   https://cleanpass.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/revoke
+
+# Delete a site, its key and all its entries for good
+curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  https://cleanpass.<account>.workers.dev/v1/admin/sites/lifexmarketing.com/remove
 ```
 
 Issuing a key again for a revoked site turns it back on with a new key.

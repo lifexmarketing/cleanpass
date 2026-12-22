@@ -13,6 +13,7 @@
  * Admin endpoints (Bearer ADMIN_TOKEN; run by a person from a terminal):
  *   POST /v1/admin/sites/:site/key      issue a new key for a site (returned once; replaces any old key)
  *   POST /v1/admin/sites/:site/revoke   shut a site off; its requests get 403 site_revoked
+ *   POST /v1/admin/sites/:site/remove   delete a site, its key and all its entries for good
  *
  * Review endpoints (Bearer REVIEW_TOKEN; used by the MCP server, the dashboard and the review job):
  *   GET   /v1/queue              entries with no verdict yet, oldest first (for the review job)
@@ -82,12 +83,12 @@ async function route(request, env) {
   if (method === 'POST' && path === '/v1/heartbeat') return handleHeartbeat(await verifySigned(request, env), env);
 
   // Admin
-  const admin = path.match(/^\/v1\/admin\/sites\/([^/]+)\/(key|revoke)$/);
+  const admin = path.match(/^\/v1\/admin\/sites\/([^/]+)\/(key|revoke|remove)$/);
   if (admin && method === 'POST') {
     requireToken(request, env.ADMIN_TOKEN, 'admin_token_not_configured');
     const site = normalizeSite(decodeURIComponent(admin[1]));
     if (!site) throw new HttpError(400, 'bad_site');
-    return admin[2] === 'key' ? issueKey(site, env) : revokeSite(site, env);
+    return { key: issueKey, revoke: revokeSite, remove: removeSite }[admin[2]](site, env);
   }
 
   // Review API
@@ -327,6 +328,16 @@ async function revokeSite(site, env) {
   const res = await env.DB.prepare('UPDATE sites SET revoked_at = ?2, key_enc = NULL WHERE site = ?1').bind(site, now).run();
   if (!res.meta || !res.meta.changes) throw new HttpError(404, 'unknown_site');
   return json({ ok: true, site, revoked_at: now });
+}
+
+// Deletes everything held about a site. The key goes in the same transaction, so nothing more is accepted from it.
+async function removeSite(site, env) {
+  const [entries, sites] = await env.DB.batch([
+    env.DB.prepare('DELETE FROM entries WHERE site = ?1').bind(site),
+    env.DB.prepare('DELETE FROM sites WHERE site = ?1').bind(site),
+  ]);
+  if (!entries.meta.changes && !sites.meta.changes) throw new HttpError(404, 'unknown_site');
+  return json({ ok: true, site });
 }
 
 /* --------------------------------------------------------------- review API */

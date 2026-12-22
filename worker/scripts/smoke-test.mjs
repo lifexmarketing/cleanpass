@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end check of the Worker. Run against `npm run dev` (local) or the deployed URL.
 // Usage: BASE=http://localhost:8787 ADMIN_TOKEN=... REVIEW_TOKEN=... node scripts/smoke-test.mjs
-// Uses a throwaway site name, then revokes it at the end.
+// Uses throwaway site names, then removes them at the end.
 import { createHmac } from 'node:crypto';
 
 const BASE = (process.env.BASE || 'http://localhost:8787').replace(/\/$/, '');
@@ -210,6 +210,24 @@ r = await call('POST', `/v1/admin/sites/${SITE}/revoke`, { token: ADMIN });
 check('site revoked', r.status === 200, JSON.stringify(r.data));
 r = await signed('/v1/heartbeat', KEY, { site: SITE });
 check('revoked site gets 403 site_revoked', r.status === 403 && r.data?.error === 'site_revoked', JSON.stringify(r.data));
+
+// 6. Removal: everything about one site goes, and nothing about another
+const count = async (site) => (await call('GET', `/v1/entries?site=${site}`, { token: REVIEW })).data?.entries?.length;
+const listed = async (site) => (await call('GET', '/v1/sites', { token: REVIEW })).data?.sites?.some((x) => x.site === site);
+const OTHER = `other-${SITE}`;
+const otherKey = (await call('POST', `/v1/admin/sites/${OTHER}/key`, { token: ADMIN })).data?.key;
+check('site has entries before removal', (await count(SITE)) > 0);
+r = await call('POST', `/v1/admin/sites/${SITE}/remove`, { token: REVIEW });
+check('removal needs the admin token', r.status === 401 && (await count(SITE)) > 0, JSON.stringify(r.data));
+r = await call('POST', `/v1/admin/sites/${SITE}/remove`, { token: ADMIN });
+check('site removed', r.status === 200 && r.data?.ok, JSON.stringify(r.data));
+check('its entries and record are gone', (await count(SITE)) === 0 && (await listed(SITE)) === false);
+check('the other site is untouched', (await listed(OTHER)) === true && (await signed('/v1/heartbeat', otherKey, { site: OTHER }, { site: OTHER })).status === 200);
+r = await signed('/v1/heartbeat', KEY, { site: SITE });
+check('removed site is refused', r.status === 401 && r.data?.error === 'unknown_site', JSON.stringify(r.data));
+r = await call('POST', `/v1/admin/sites/${SITE}/remove`, { token: ADMIN });
+check('removing it again gives 404', r.status === 404, JSON.stringify(r.data));
+await call('POST', `/v1/admin/sites/${OTHER}/remove`, { token: ADMIN });
 r = await call('GET', '/v1/summary', { token: REVIEW });
 check('summary responds', r.status === 200 && r.data?.by_verdict, JSON.stringify(r.data));
 
