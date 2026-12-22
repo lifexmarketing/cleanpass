@@ -19,6 +19,7 @@
  *   GET   /v1/entries            browse/sort/filter all entries (for the dashboard)
  *   GET   /v1/entries/:id        one entry
  *   PATCH /v1/entries/:id        record a verdict (once; a second write needs "override": true)
+ *   POST  /v1/entries/:id/settle  a person agrees with where the entry is, whatever Claude said
  *   GET   /v1/findings?hours=24  stored verdicts from the last N hours that need a person's attention
  *   GET   /v1/sites              every site, with key/revoked/stale flags
  *   GET   /v1/summary            counts for a quick glance, and whether the review is running
@@ -38,6 +39,17 @@ const MAX_NOTES = 30;
 const GF_STATUSES = ['active', 'spam', 'trash', 'deleted'];
 const VERDICTS = ['pending', 'junk', 'lead', 'unsure'];
 const SORTABLE = ['submitted_at', 'received_at', 'updated_at', 'site', 'form_title', 'gf_status', 'verdict', 'verdict_at', 'ip', 'email_domain'];
+
+// Where Claude disagrees with the site and nobody has decided yet:
+//   rescue     in spam, but Claude thinks it could be real
+//   challenge  let through by the filter, but Claude thinks it's junk. One a person rescued is never challenged.
+const UNSETTLED = "COALESCE(settled_status, '') != gf_status";
+const NEEDS = {
+  rescue: `gf_status = 'spam' AND verdict IN ('lead','unsure') AND ${UNSETTLED}`,
+  challenge: `gf_status = 'active' AND initial_status = 'active' AND rescued_at IS NULL AND verdict = 'junk' AND ${UNSETTLED}`,
+};
+// The site's plugin version tells the dashboard which actions its pages offer.
+const ENTRY = 'SELECT entries.*, (SELECT plugin_version FROM sites WHERE sites.site = entries.site) AS plugin_version FROM entries';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -94,6 +106,8 @@ async function route(request, env) {
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
     if (m && method === 'PATCH') return patchEntry(Number(m[1]), request, env);
+    const settle = path.match(/^\/v1\/entries\/(\d+)\/settle$/);
+    if (settle && method === 'POST') return settleEntry(Number(settle[1]), request, env);
   }
 
   throw new HttpError(404, 'not_found');
@@ -336,6 +350,10 @@ async function listEntries(url, env) {
     // Entries deleted on the site are never reviewed, so they aren't waiting for a verdict.
     if (q.get('verdict') === 'pending' && !q.get('gf_status')) where.push("gf_status != 'deleted'");
   }
+  if (q.get('needs')) {
+    if (!Object.hasOwn(NEEDS, q.get('needs'))) throw new HttpError(400, 'bad_needs');
+    where.push(NEEDS[q.get('needs')]);
+  }
   if (q.get('gf_status')) {
     if (!GF_STATUSES.includes(q.get('gf_status'))) throw new HttpError(400, 'bad_gf_status');
     add('gf_status = ?', q.get('gf_status'));
@@ -359,14 +377,14 @@ async function listEntries(url, env) {
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
   const [rows, total] = await env.DB.batch([
-    env.DB.prepare(`SELECT * FROM entries ${whereSql} ORDER BY ${sort} ${dir}, id ${dir} LIMIT ${limit} OFFSET ${offset}`).bind(...binds),
+    env.DB.prepare(`${ENTRY} ${whereSql} ORDER BY ${sort} ${dir}, id ${dir} LIMIT ${limit} OFFSET ${offset}`).bind(...binds),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM entries ${whereSql}`).bind(...binds),
   ]);
   return json({ entries: rows.results.map(hydrate), total: total.results[0].n, limit, offset, sort, dir: dir.toLowerCase() });
 }
 
 async function getEntry(id, env) {
-  const row = await env.DB.prepare('SELECT * FROM entries WHERE id = ?1').bind(id).first();
+  const row = await env.DB.prepare(`${ENTRY} WHERE id = ?1`).bind(id).first();
   if (!row) throw new HttpError(404, 'not_found');
   return json(hydrate(row));
 }
@@ -400,9 +418,35 @@ async function patchEntry(id, request, env) {
 }
 
 /**
+ * A person reviewed the entry and is leaving it where it is. Body: { status, by }, where status is what they
+ * saw, so a decision is never recorded against an entry that has moved since.
+ */
+async function settleEntry(id, request, env) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    throw new HttpError(400, 'invalid_json');
+  }
+  const status = body && body.status;
+  if (status !== 'active' && status !== 'spam') throw new HttpError(400, 'status must be active or spam');
+  const res = await env.DB.prepare(
+    'UPDATE entries SET settled_status = ?2, settled_by = ?3, settled_at = ?4 WHERE id = ?1 AND gf_status = ?2'
+  )
+    .bind(id, status, clip(String(body.by || 'unknown'), 100), new Date().toISOString())
+    .run();
+  if (!res.meta || !res.meta.changes) {
+    const exists = await env.DB.prepare('SELECT id FROM entries WHERE id = ?1').bind(id).first();
+    throw new HttpError(exists ? 409 : 404, exists ? 'status_changed' : 'not_found');
+  }
+  return getEntry(id, env);
+}
+
+/**
  * Stored verdicts from the last N hours (default 24) that need a person:
- *   - lead / unsure entries that the filters marked spam and nobody has rescued yet
- *   - junk entries that the filters let through
+ *   - lead / unsure entries still in spam
+ *   - junk entries that the filters let through and are still active
+ * Either way, only until a person decides (see NEEDS).
  * Nothing here re-runs Claude; it only reads what the review job already wrote.
  */
 async function findings(url, env) {
@@ -410,11 +454,11 @@ async function findings(url, env) {
   const cutoff = new Date(Date.now() - hours * 3600 * 1000).toISOString();
   const [toRescue, slippedThrough, counts] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT * FROM entries WHERE verdict_at >= ?1 AND verdict IN ('lead','unsure')
-         AND gf_status = 'spam' ORDER BY verdict DESC, submitted_at DESC LIMIT 200`
+      `SELECT * FROM entries WHERE verdict_at >= ?1 AND ${NEEDS.rescue}
+         ORDER BY verdict DESC, submitted_at DESC LIMIT 200`
     ).bind(cutoff),
     env.DB.prepare(
-      `SELECT * FROM entries WHERE verdict_at >= ?1 AND verdict = 'junk' AND initial_status = 'active'
+      `SELECT * FROM entries WHERE verdict_at >= ?1 AND ${NEEDS.challenge}
          ORDER BY submitted_at DESC LIMIT 200`
     ).bind(cutoff),
     env.DB.prepare(

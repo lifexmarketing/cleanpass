@@ -77,8 +77,9 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 |---|---|---|
 | `GET /v1/queue?after=<id>&limit=50` | Review job | Entries with no verdict, oldest first. Page with `next_after`. |
 | `PATCH /v1/entries/:id` | Review job | `{"verdict":"junk"\|"lead"\|"unsure","reason":"...","by":"rules:disposable-email"}`. Written once; returns 409 if already set unless `"override": true`. |
-| `GET /v1/findings?hours=24` | MCP / LifeX users | Stored verdicts from the window: `to_rescue` (lead/unsure entries still in spam) and `slipped_through` (junk the filters let through), plus counts |
-| `GET /v1/entries` | Dashboard | Filters: `site`, `verdict` (one, or several with commas), `gf_status`, `initial_status`, `ip`, `email_domain`, `rescued=1`, `since`, `until`, `q` (text search). `sort` = submitted_at, received_at, site, form_title, gf_status, verdict, verdict_at, ip, email_domain; `dir` = asc/desc; `limit` up to 200; `offset`. |
+| `GET /v1/findings?hours=24` | MCP / LifeX users | Stored verdicts from the window: `to_rescue` (lead/unsure entries still in spam) and `slipped_through` (junk the filters let through, still active), until a person decides, plus counts |
+| `POST /v1/entries/:id/settle` | Dashboard | `{"status":"active"\|"spam","by":"..."}`: a person reviewed the entry and is leaving it there. Returns 409 if its status has changed. |
+| `GET /v1/entries` | Dashboard | Filters: `needs` (`rescue`: possible leads in spam; `challenge`: possible junk let through), `site`, `verdict` (one, or several with commas), `gf_status`, `initial_status`, `ip`, `email_domain`, `rescued=1`, `since`, `until`, `q` (text search). `sort` = submitted_at, received_at, site, form_title, gf_status, verdict, verdict_at, ip, email_domain; `dir` = asc/desc; `limit` up to 200; `offset`. |
 | `GET /v1/entries/:id` | Dashboard | One entry with fields, GF notes, and the wp-admin link |
 | `GET /v1/sites` | Dashboard | Every site: key issued, revoked, last heartbeat, GF version, spam tools, 24h counts, `stale` |
 | `GET /v1/summary` | Dashboard | Counts by verdict and by initial vs current status, and stale sites |
@@ -89,6 +90,7 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 
 `worker/src/review.js` runs every 5 minutes and reviews up to `REVIEW_BATCH` (10) waiting entries, oldest first. Each gets one verdict and a one-line reason, and is never reviewed again. Claude only writes the verdict: it can't change an entry on a site or email anyone.
 
+- **When Claude disagrees with the filter**, the dashboard asks a person: either a possible lead is in spam, or an entry that got through looks like junk. They change it on the site or leave it as it is. Claude never challenges an entry a person rescued. Emails that already went out can't be taken back.
 - **Sent to the Claude API:** the site, form, page, time, every submitted field, the filter's decision and notes, and how often the same IP address appeared in the last 7 days. The IP address itself, the browser details and notes about sent emails are not sent. Entries deleted on the site are skipped.
 - **Model:** `REVIEW_MODEL` in `wrangler.toml`.
 - **When it stops** (no key, no credit, an outage), entries keep waiting, the dashboard says why, and it picks up again by itself.
@@ -96,10 +98,12 @@ All review calls need `Authorization: Bearer <REVIEW_TOKEN>`.
 - **Try the judgement** on a made-up entry with `POST /v1/review/test` and `{"entry":{"site":"...","form_title":"...","initial_status":"spam","fields":[{"label":"Message","type":"textarea","value":"..."}]}}`. Nothing is stored.
 - **Test it** without a real key: see the top of `worker/scripts/review-test.mjs`.
 
-An existing database needs this once, before deploying:
+An existing database needs these once each, before deploying:
 
 ```bash
 npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN review_attempts INTEGER NOT NULL DEFAULT 0"
+# Before plugin 2.3's review decisions:
+npx wrangler d1 execute cleanpass --remote --command "ALTER TABLE entries ADD COLUMN settled_status TEXT; ALTER TABLE entries ADD COLUMN settled_by TEXT; ALTER TABLE entries ADD COLUMN settled_at TEXT"
 npm run db:init   # adds the new review_state table; existing tables are left as they are
 ```
 
@@ -109,7 +113,7 @@ A daily cron (07:17 UTC) deletes entries older than `RETENTION_DAYS` (45 by defa
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.2.1) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.3.0) is a regular plugin, not an mu-plugin. Upload the `cleanpass` folder to `wp-content/plugins/` (or as a zip under Plugins → Add New → Upload) and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
@@ -146,6 +150,7 @@ A rescue is two things: marking the entry **Not Spam** on the site, and sending 
 - **Breakwater** sends the notifications itself for entries it caught. CleanPass leaves them to it, records that they went out, and sends them only if Breakwater didn't.
 - **Rescue page** `wp-admin/admin.php?page=cleanpass-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. It needs the `gravityforms_edit_entries` capability.
 - **Entry box:** each Gravity Forms entry screen gets a "CleanPass" box showing both steps, with a rescue button while the entry is in Spam or Trash.
+- **Mark as spam:** on an active entry, the same page and box can mark it as spam, for junk the filter let through.
 - **Resend any time:** the rescue page and the entry box have a button to send the notification emails again, for any entry in any status. It asks first, lists who gets them, and changes nothing else.
 - **Dashboard:** the plugin reports when it sent the emails (`notified_at`), so the dashboard shows both steps per entry, links to the rescue page ("rescue on site"), and can filter for "rescued, emails not sent".
 

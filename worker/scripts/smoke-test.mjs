@@ -141,6 +141,43 @@ check('rescue without notified_at leaves it empty', r.data?.notified_at == null,
 r = await call('GET', '/v1/findings?hours=24', { token: REVIEW });
 check('rescued entry leaves to_rescue', !r.data?.to_rescue?.some((e) => e.id === spamRow.id));
 
+// 4b. Claude disagrees with the filter: a person decides
+{
+  const needs = async (kind) => (await call('GET', `/v1/entries?site=${SITE}&needs=${kind}`, { token: REVIEW })).data?.entries?.map((e) => e.id) || [];
+  const settle = (id, body) => call('POST', `/v1/entries/${id}/settle`, { token: REVIEW, body });
+  const slipped = async () => (await call('GET', '/v1/findings?hours=24', { token: REVIEW })).data?.slipped_through?.some((e) => e.id === passRow.id);
+  const move = (entry_id, previous_status, status) => signed('/v1/status', KEY, { site: SITE, entry_id, status, previous_status });
+  const junkId = passRow.entry_id;
+  check('junk that got through is challenged', (await needs('challenge')).includes(passRow.id) && (await slipped()));
+  check('entry says which plugin version its site runs', 'plugin_version' in (await call('GET', `/v1/entries/${passRow.id}`, { token: REVIEW })).data);
+  check('unknown needs value refused', (await call('GET', '/v1/entries?needs=toString', { token: REVIEW })).status === 400);
+  check('settle needs the review token', (await call('POST', `/v1/entries/${passRow.id}/settle`, { body: { status: 'active' } })).status === 401);
+  check('settle refuses other statuses', (await settle(passRow.id, { status: 'trash' })).status === 400);
+  check('settle refuses an entry that moved', (await settle(passRow.id, { status: 'spam' })).status === 409);
+  check('settle: unknown entry', (await settle(999999999, { status: 'active' })).status === 404);
+  const kept = await settle(passRow.id, { status: 'active', by: 'a@example.com' });
+  check('keeping it records who', kept.status === 200 && kept.data?.settled_status === 'active' && kept.data?.settled_by === 'a@example.com' && !!kept.data?.settled_at, JSON.stringify(kept.data));
+  check('kept entry is no longer challenged', !(await needs('challenge')).includes(passRow.id) && !(await slipped()));
+  await move(junkId, 'active', 'spam');
+  check('marked spam: nothing left to decide', !(await needs('challenge')).includes(passRow.id) && !(await needs('rescue')).includes(passRow.id));
+  // Someone marked this one as spam, then took it back, and nobody has settled it.
+  await signed('/v1/ingest', KEY, { site: SITE, entry: entry(77, 'active', 'back@gmail.com') });
+  const back = (await call('GET', `/v1/entries?site=${SITE}&email_domain=gmail.com&limit=200`, { token: REVIEW })).data.entries.find((e) => e.entry_id === 77);
+  await call('PATCH', `/v1/entries/${back.id}`, { token: REVIEW, body: { verdict: 'junk', by: 'test' } });
+  const before = (await needs('challenge')).includes(back.id);
+  await move(77, 'active', 'spam');
+  await move(77, 'spam', 'active');
+  check('an entry a person rescued is never challenged', before && !(await needs('challenge')).includes(back.id));
+  check('a rescued lead that Claude calls junk is not challenged', (await call('PATCH', `/v1/entries/${spamRow.id}`, { token: REVIEW, body: { verdict: 'junk', by: 'test', override: true } })).status === 200 && !(await needs('challenge')).includes(spamRow.id));
+  await call('PATCH', `/v1/entries/${spamRow.id}`, { token: REVIEW, body: { verdict: 'lead', by: 'test', override: true } });
+  await move(1, 'active', 'spam');
+  check('lead back in spam asks a person', (await needs('rescue')).includes(spamRow.id));
+  await settle(spamRow.id, { status: 'spam', by: 'a@example.com' });
+  check('left in spam: no longer asked', !(await needs('rescue')).includes(spamRow.id));
+  await signed('/v1/ingest', KEY, { site: SITE, entry: entry(1, 'spam', 'lead@gmail.com') });
+  check('re-sending the entry keeps the decision', !(await needs('rescue')).includes(spamRow.id));
+}
+
 // 5. Sites and revocation
 r = await call('GET', '/v1/sites', { token: REVIEW });
 const s = r.data?.sites?.find((x) => x.site === SITE);

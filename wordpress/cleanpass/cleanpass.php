@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.2.3
+ * Version:     2.3.0
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -21,14 +21,15 @@
  *
  * Rescue page: wp-admin/admin.php?page=cleanpass-rescue&entry=<id> (linked from the LifeX dashboard and
  * from the box on each Gravity Forms entry). One click does both halves of a rescue: marks the entry Not Spam
- * and sends the form's notification emails. Works even before a key is saved.
+ * and sends the form's notification emails. An entry that isn't in spam can be marked as spam there. Works even
+ * before a key is saved.
  *
  * Every handler catches its own errors, so a CleanPass problem can never break a form submission.
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.2.3' );
+define( 'CLEANPASS_VERSION', '2.3.0' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -841,6 +842,34 @@ add_action( 'admin_post_cleanpass_rescue', function () {
 	exit;
 } );
 
+// Mark an active entry as spam: the other half of a review, for junk the filter let through. The status hook
+// reports it to the Worker, and lets spam filters that learn from corrections see it.
+add_action( 'admin_post_cleanpass_spam', function () {
+	$entry_id = isset( $_POST['entry'] ) ? absint( $_POST['entry'] ) : 0;
+	check_admin_referer( 'cleanpass_spam_' . $entry_id );
+	if ( ! cleanpass_can_rescue() || ! class_exists( 'GFAPI' ) ) {
+		wp_die( 'You are not allowed to mark form entries as spam.', 403 );
+	}
+	$entry = GFAPI::get_entry( $entry_id );
+	if ( is_wp_error( $entry ) ) {
+		wp_die( 'That form entry no longer exists.', 404 );
+	}
+	$done = 'spammed';
+	try {
+		if ( 'active' === rgar( $entry, 'status' ) ) {
+			$result = GFAPI::update_entry_property( $entry_id, 'status', 'spam' );
+			if ( ! $result || is_wp_error( $result ) ) {
+				$done = 'error';
+			}
+		}
+	} catch ( \Throwable $e ) {
+		$done = 'error';
+		cleanpass_log( 'mark as spam, entry ' . $entry_id . ': ' . $e->getMessage() );
+	}
+	wp_safe_redirect( add_query_arg( array( 'page' => 'cleanpass-rescue', 'entry' => $entry_id, 'done' => $done ), admin_url( 'admin.php' ) ) );
+	exit;
+} );
+
 // Resend the notification emails for any entry, whatever its status and however often. Changes nothing else.
 add_action( 'admin_post_cleanpass_resend', function () {
 	$entry_id = isset( $_POST['entry'] ) ? absint( $_POST['entry'] ) : 0;
@@ -922,6 +951,7 @@ function cleanpass_render_rescue_page() {
 	$notices = array(
 		'error'    => array( 'error', 'Something went wrong. The steps below show what finished; the PHP error log has details.' ),
 		'1'        => array( 'success', 'Rescue finished. Both steps are shown below.' ),
+		'spammed'  => array( 'success', 'Marked as spam. If that was a mistake, the rescue button below puts it back.' ),
 		'resent'   => array( 'success', 'Notification emails sent.' ),
 		'justsent' => array( 'warning', 'These emails were sent a few seconds ago, so they were not sent again.' ),
 		'nothing'  => array( 'warning', 'No emails were sent: none of the form\'s notifications applied to this entry.' ),
@@ -963,6 +993,17 @@ function cleanpass_render_rescue_page() {
 	}
 	echo '</div>';
 
+	// Mark as spam, for junk the filter let through
+	if ( 'active' === rgar( $entry, 'status' ) ) {
+		echo '<div id="cleanpass-spam" style="background:#fff;border:1px solid #c3c4c7;padding:16px 20px;max-width:720px;margin-top:16px">';
+		echo '<p style="margin-top:0"><strong>Not a real enquiry?</strong></p>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		echo '<input type="hidden" name="action" value="cleanpass_spam"><input type="hidden" name="entry" value="' . (int) $entry['id'] . '">';
+		wp_nonce_field( 'cleanpass_spam_' . $entry['id'] );
+		submit_button( 'Mark as spam', 'secondary', 'submit', false );
+		echo '</form><p class="description" style="margin-bottom:0">Moves it to Spam in Gravity Forms. Notification emails that already went out can\'t be taken back.</p></div>';
+	}
+
 	// Send or resend the emails, any time
 	$notifications = cleanpass_submission_notifications( $form, $entry );
 	if ( $notifications ) {
@@ -999,6 +1040,9 @@ add_filter( 'gform_entry_detail_meta_boxes', function ( $boxes, $entry, $form ) 
 				echo cleanpass_steps_html( $entry, $form ); // phpcs:ignore WordPress.Security.EscapeOutput
 				if ( 'done' !== $st['marked'] ) {
 					printf( '<p><a class="button button-primary" href="%s">Rescue this entry</a></p>', esc_url( cleanpass_rescue_url( $entry['id'] ) ) );
+				}
+				if ( 'done' === $st['marked'] ) {
+					printf( '<p><a class="button" href="%s">Mark as spam</a></p>', esc_url( cleanpass_rescue_url( $entry['id'] ) . '#cleanpass-spam' ) );
 				}
 				if ( 'none' !== $st['notified'] ) {
 					printf(

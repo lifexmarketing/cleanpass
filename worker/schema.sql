@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS entries (
   verdict_by      TEXT,                             -- rule name or model that decided it
   verdict_at      TEXT,
   review_attempts INTEGER NOT NULL DEFAULT 0,       -- replies from Claude that held no usable verdict
+  -- A person looked at where Claude and the site disagree and left the entry where it was. It holds only while
+  -- the entry still has this status, so a later change on the site can raise the question again.
+  settled_status  TEXT,                             -- active | spam
+  settled_by      TEXT,
+  settled_at      TEXT,
   UNIQUE (site, entry_id)
 );
 
