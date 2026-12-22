@@ -143,6 +143,7 @@ What it does:
 A rescue is two things: marking the entry **Not Spam** on the site, and sending the form's **notification emails** the client missed. The plugin bundles them:
 
 - **Gravity Forms' own Not Spam** (single or bulk) does both: the status change triggers the notifications.
+- **Breakwater** sends the notifications itself for entries it caught. CleanPass leaves them to it, records that they went out, and sends them only if Breakwater didn't.
 - **Rescue page** `wp-admin/admin.php?page=cleanpass-rescue&entry=<id>`: shows the entry, both steps, and which emails will go to whom, with one button for whatever is left. It also restores from Trash. It needs the `gravityforms_edit_entries` capability.
 - **Entry box:** each Gravity Forms entry screen gets a "CleanPass" box showing both steps, with a rescue button while the entry is in Spam or Trash.
 - **Resend any time:** the rescue page and the entry box have a button to send the notification emails again, for any entry in any status. It asks first, lists who gets them, and changes nothing else.

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.2.1
+ * Version:     2.2.2
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -28,7 +28,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.2.1' );
+define( 'CLEANPASS_VERSION', '2.2.2' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -286,7 +286,11 @@ add_action( 'gform_update_status', function ( $entry_id, $new_status, $previous_
 		// Rescued: Gravity Forms runs add-on feeds on Not Spam but does not send notifications. Send them now.
 		// This runs even where the Worker is not configured (and on staging), since it only affects this site.
 		if ( 'spam' === $previous_status && 'active' === $new_status ) {
-			cleanpass_send_rescue_notifications( $entry_id );
+			if ( 'held' === cleanpass_breakwater_state( $entry_id ) ) {
+				cleanpass_defer_rescue( $entry_id ); // Breakwater is about to send them itself
+			} else {
+				cleanpass_send_rescue_notifications( $entry_id );
+			}
 		}
 	} catch ( \Throwable $e ) {
 		cleanpass_log( 'rescue notifications for entry ' . $entry_id . ': ' . $e->getMessage() );
@@ -483,7 +487,7 @@ function cleanpass_render_settings_page() {
 		esc_html( cleanpass_current_host() )
 	);
 	printf(
-		'<tr><th scope="row">Rescue emails</th><td><label><input type="checkbox" name="resend" value="1"%s> Send the form\'s notification emails when an entry the filter caught is marked Not Spam</label><p class="description">The client gets the lead email that spam filtering held back. Sent once per entry, and never when the emails already went out at submission. You can resend them from any entry at any time.</p></td></tr>',
+		'<tr><th scope="row">Rescue emails</th><td><label><input type="checkbox" name="resend" value="1"%s> Send the form\'s notification emails when an entry the filter caught is marked Not Spam</label><p class="description">The client gets the lead email that spam filtering held back. Sent once per entry, and never when the emails already went out at submission. You can resend them from any entry at any time. Breakwater sends them itself for entries it caught, whatever you choose here.</p></td></tr>',
 		$settings['resend'] ? ' checked' : ''
 	);
 	printf(
@@ -557,12 +561,84 @@ function cleanpass_first_status( $entry ) {
 }
 
 /**
+ * Breakwater sends an entry's notifications itself when one it caught leaves Spam, so CleanPass must not
+ * send them as well. 'held': Breakwater caught it and has not finished sending. 'sent': it has.
+ * '': Breakwater isn't here or didn't catch this entry, so the emails are CleanPass's to send.
+ */
+function cleanpass_breakwater_state( $entry_id ) {
+	if ( ! is_callable( array( 'Breakwater\\Log', 'get' ) ) || ! is_callable( array( 'Breakwater\\Release', 'running' ) ) ) {
+		return '';
+	}
+	try {
+		$log_id = (int) gform_get_meta( (int) $entry_id, 'breakwater_log_id' );
+		$row    = $log_id ? \Breakwater\Log::get( $log_id ) : null;
+		if ( ! $row || ( 'blocked' !== ( $row->action ?? '' ) && 'spam' !== ( $row->other_verdict ?? '' ) ) ) {
+			return '';
+		}
+		// The delivery time is set before the emails go out and cleared if that fails, so it only counts afterwards.
+		return empty( $row->delivered_at ) || \Breakwater\Release::running() ? 'held' : 'sent';
+	} catch ( \Throwable $e ) {
+		cleanpass_log( 'reading Breakwater\'s record for entry ' . $entry_id . ': ' . $e->getMessage() );
+		return '';
+	}
+}
+
+/** Leaves a rescue's emails to Breakwater. cleanpass_finish_rescues() checks afterwards that they went out. */
+function cleanpass_defer_rescue( $entry_id ) {
+	global $cleanpass_deferred;
+	if ( ! is_array( $cleanpass_deferred ) ) {
+		$cleanpass_deferred = array();
+		// Gravity Forms' Not Spam: Breakwater sends on this same hook, at priority 10.
+		add_action( 'gform_post_update_entry_property', 'cleanpass_finish_rescues', 99, 0 );
+		// Breakwater's own Not Spam: it sends after the status change. Runs before the report to the Worker.
+		add_action( 'shutdown', 'cleanpass_finish_rescues', 1, 0 );
+	}
+	$cleanpass_deferred[ (int) $entry_id ] = true;
+}
+
+function cleanpass_finish_rescues() {
+	global $cleanpass_deferred;
+	if ( empty( $cleanpass_deferred ) || \Breakwater\Release::running() ) {
+		return;
+	}
+	$entry_ids          = array_keys( $cleanpass_deferred );
+	$cleanpass_deferred = array();
+	foreach ( $entry_ids as $entry_id ) {
+		try {
+			cleanpass_send_rescue_notifications( $entry_id );
+		} catch ( \Throwable $e ) {
+			cleanpass_log( 'rescue notifications for entry ' . $entry_id . ': ' . $e->getMessage() );
+		}
+	}
+}
+
+/** Records that Breakwater sent a rescued entry's notifications, so the dashboard and the rescue page show it. */
+function cleanpass_record_breakwater_send( $entry_id ) {
+	$entry = GFAPI::get_entry( $entry_id );
+	$form  = is_wp_error( $entry ) ? null : GFAPI::get_form( $entry['form_id'] );
+	if ( ! $form || ! cleanpass_submission_notifications( $form, $entry ) ) {
+		return;
+	}
+	gform_update_meta( $entry_id, CLEANPASS_RESCUE_META, time(), $entry['form_id'] );
+	if ( method_exists( 'GFAPI', 'add_note' ) ) {
+		GFAPI::add_note( $entry_id, 0, 'CleanPass', 'Marked Not Spam. Breakwater sent the submission notifications, so CleanPass did not send them again.' );
+	}
+}
+
+/**
  * Sends the form's "form_submission" notifications for an entry that was just marked Not Spam,
  * so the client gets the lead email they missed. Runs once per entry, and not at all when the emails
  * already went out at submission. Works on every site with the plugin installed, even before a key is saved.
  */
 function cleanpass_send_rescue_notifications( $entry_id ) {
-	if ( ! cleanpass_resend_enabled() || ! class_exists( 'GFAPI' ) || gform_get_meta( $entry_id, CLEANPASS_RESCUE_META ) ) {
+	if ( ! class_exists( 'GFAPI' ) || gform_get_meta( $entry_id, CLEANPASS_RESCUE_META ) ) {
+		return false;
+	}
+	if ( 'sent' === cleanpass_breakwater_state( $entry_id ) ) {
+		cleanpass_record_breakwater_send( $entry_id );
+		return false;
+	}
+	if ( ! cleanpass_resend_enabled() ) {
 		return false;
 	}
 	if ( true === cleanpass_emailed_at_submission( $entry_id ) ) {
@@ -660,7 +736,7 @@ function cleanpass_submission_notifications( $form, $entry ) {
 /**
  * Where each half of the rescue stands.
  * marked:   done | todo (spam) | trash
- * notified: done (CleanPass sent them) | original (Gravity Forms sent them at submission) | todo |
+ * notified: done (CleanPass or Breakwater sent them) | original (Gravity Forms sent them at submission) | todo |
  *           none (form has no submission notifications) | off (rescue emails turned off) |
  *           unknown (active entry from before CleanPass 2.2 with no record either way)
  */
@@ -673,7 +749,7 @@ function cleanpass_rescue_state( $entry, $form ) {
 		$notified = 'done';
 	} elseif ( true === cleanpass_emailed_at_submission( $entry['id'] ) ) {
 		$notified = 'original';
-	} elseif ( ! cleanpass_resend_enabled() ) {
+	} elseif ( ! cleanpass_resend_enabled() && ! ( 'todo' === $marked && 'held' === cleanpass_breakwater_state( $entry['id'] ) ) ) {
 		$notified = 'off';
 	} elseif ( 'done' === $marked && null === cleanpass_emailed_at_submission( $entry['id'] ) ) {
 		$notified = 'unknown';
