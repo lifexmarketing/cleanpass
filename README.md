@@ -130,7 +130,7 @@ What it does:
 | Edited on the entry page | `gform_after_update_entry` | Whole entry |
 | Spam, Not Spam, trash, restore | `gform_update_status` | `/v1/status` with the previous status; an entry the Worker hasn't seen is sent in full first |
 | Deleted permanently | `gform_delete_entry` | `/v1/status` with `deleted` |
-| Daily | WP-cron | Resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat |
+| Key accepted, then daily | WP-cron | Sends or resends what the Worker hasn't acknowledged in the last 14 days, then a heartbeat |
 
 - Sends happen on `shutdown`, after the visitor's page is flushed (on PHP-FPM), with a 5-second timeout. Every handler catches its own errors.
 - Password, credit card, captcha, honeypot, and layout fields are never sent.

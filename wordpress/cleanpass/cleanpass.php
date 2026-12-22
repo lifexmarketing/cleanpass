@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.2.2
+ * Version:     2.2.3
  * Author:      LifeX Marketing
  * Requires PHP: 7.4
  *
@@ -28,7 +28,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.2.2' );
+define( 'CLEANPASS_VERSION', '2.2.3' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -319,7 +319,20 @@ add_action( 'gform_delete_entry', function ( $entry_id ) {
 	}
 }, 10, 1 );
 
-// Daily sweep + heartbeat. The random offset spreads the fleet across the hour.
+/**
+ * Runs the daily sweep now, in the background, and daily from this time on. Called once a key is accepted,
+ * so a new site's past entries reach the dashboard in minutes.
+ */
+function cleanpass_start_sending() {
+	wp_clear_scheduled_hook( 'cleanpass_daily' );
+	wp_schedule_event( time(), 'daily', 'cleanpass_daily' );
+	cleanpass_update_state( array( 'last_sweep' => array() ) );
+	if ( function_exists( 'spawn_cron' ) ) {
+		spawn_cron(); // without this it waits for the next visit to the site
+	}
+}
+
+// Daily sweep + heartbeat, for sites whose key was saved some other way. The random offset spreads the fleet across the hour.
 add_action( 'init', function () {
 	if ( cleanpass_configured() && cleanpass_address_matches() && cleanpass_is_production() && ! wp_next_scheduled( 'cleanpass_daily' ) ) {
 		wp_schedule_event( time() + wp_rand( 300, 3600 ), 'daily', 'cleanpass_daily' );
@@ -409,6 +422,9 @@ add_action( 'admin_post_cleanpass_settings', function () {
 		$msg = 'removed';
 	} elseif ( 'test' === $do ) {
 		$msg = cleanpass_enabled() ? ( cleanpass_heartbeat() ? 'test_ok' : 'test_failed' ) : 'off';
+		if ( 'test_ok' === $msg && empty( cleanpass_state()['last_sweep'] ) ) {
+			cleanpass_start_sending(); // the key was refused when it was saved, or the first send never finished
+		}
 	} else {
 		cleanpass_save_settings( array(
 			'resend'  => ! empty( $_POST['resend'] ),
@@ -421,12 +437,31 @@ add_action( 'admin_post_cleanpass_settings', function () {
 			} else {
 				// Test the new key right away, so a wrong paste shows up now and not days later.
 				$msg = cleanpass_enabled() ? ( cleanpass_heartbeat() ? 'key_ok' : 'key_failed' ) : 'key_saved_off';
+				if ( 'key_ok' === $msg ) {
+					cleanpass_start_sending();
+				}
 			}
 		}
 	}
 	wp_safe_redirect( add_query_arg( array( 'msg' => $msg ), cleanpass_settings_url() ) );
 	exit;
 } );
+
+/** Whether the entries from before the key was saved have been sent, for the settings page. $when formats a time. */
+function cleanpass_past_entries_text( $when ) {
+	$sweep = cleanpass_state()['last_sweep'] ?? array();
+	if ( ! empty( $sweep['at'] ) ) {
+		$failed = (int) ( $sweep['failed'] ?? 0 );
+		return $failed
+			? sprintf( '%d could not be sent on %s. The site tries again every day.', $failed, $when( $sweep['at'] ) )
+			: sprintf( 'Up to date as of %s. The last %d days are checked every day.', $when( $sweep['at'] ), CLEANPASS_SWEEP_DAYS );
+	}
+	$next = (int) wp_next_scheduled( 'cleanpass_daily' );
+	if ( $next > time() + 60 ) {
+		return 'The next send is due ' . $when( $next ) . '.';
+	}
+	return sprintf( 'Being sent: everything from the last %d days. Reload this page in a few minutes. If this message stays, WordPress\'s scheduled tasks may not be running on this site.', CLEANPASS_SWEEP_DAYS );
+}
 
 function cleanpass_render_settings_page() {
 	if ( ! current_user_can( 'manage_options' ) ) {
@@ -441,7 +476,7 @@ function cleanpass_render_settings_page() {
 	$refusal  = ! empty( $state['auth_error'] ) ? $state['auth_error'] : '';
 	$messages = array(
 		'saved'         => array( 'success', 'Settings saved.' ),
-		'key_ok'        => array( 'success', 'Key saved and accepted by the LifeX Worker. Form entries are now sent for review.' ),
+		'key_ok'        => array( 'success', 'Key saved and accepted. Entries from the last ' . CLEANPASS_SWEEP_DAYS . ' days are being sent now and should reach the dashboard in a few minutes. New entries are sent as they come in.' ),
 		'key_failed'    => array( 'error', 'Key saved, but the LifeX Worker refused it' . ( $refusal ? ' (' . $refusal . ')' : '' ) . '. Check that the key was created for ' . cleanpass_site() . ' and copied in full.' ),
 		'key_saved_off' => array( 'warning', 'Key saved. Sending is off for now: ' . $off ),
 		'bad_key'       => array( 'error', 'Not saved: a CleanPass key is 64 characters, 0-9 and a-f, copied from the LifeX panel.' ),
@@ -466,6 +501,9 @@ function cleanpass_render_settings_page() {
 		'Last accepted'    => $when( $state['last_ok_at'] ?? 0 ),
 		'Spam filters seen'=> esc_html( implode( ', ', cleanpass_detect_tools() ) ?: 'none' ),
 	);
+	if ( ! $off ) {
+		$rows['Past entries'] = cleanpass_past_entries_text( $when );
+	}
 	if ( $refusal ) {
 		$rows['Last refusal'] = esc_html( $refusal ) . ' at ' . $when( $state['auth_error_at'] ?? 0 );
 	}
@@ -1201,6 +1239,7 @@ function cleanpass_sweep() {
 
 	if ( ! cleanpass_is_revoked() ) {
 		cleanpass_heartbeat( $failed );
+		cleanpass_update_state( array( 'last_sweep' => array( 'at' => time(), 'sent' => $sent, 'failed' => $failed ) ) );
 	}
 	return array( 'sent' => $sent, 'failed' => $failed );
 }
@@ -1372,7 +1411,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				WP_CLI::error( $error );
 			}
 			WP_CLI::log( 'Key saved for ' . cleanpass_site() . '.' );
-			$this->status();
+			$this->status(); // stops here if the key is refused
+			$this->sweep();
 		}
 
 		/**
