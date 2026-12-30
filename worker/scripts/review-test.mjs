@@ -109,6 +109,21 @@ check('a run is limited to 10 entries', seen.length === 10, seen.length);
 await signed('/v1/ingest', { site: SITE, entry: { entry_id: 1, form_id: 1, form_title: 'Contact', status: 'spam', fields: [], notes: [] } });
 check('a resent entry keeps its verdict', (await rows())[1].verdict === 'lead');
 
+const G = '/v1/guidance';
+check('no guidance: nothing about it is sent', !JSON.stringify(sent.body.system).includes('team_guidance') && (await call('GET', G, REVIEW)).data.built_in === sent.body.system);
+let g = await call('POST', G, REVIEW, { text: '  Vendors are junk.  ', by: 'a@example.com' });
+check('guidance is saved with who and when', g.status === 200 && g.data.text === 'Vendors are junk.' && g.data.by === 'a@example.com' && !!g.data.at, g);
+await add(40, 'After guidance'); seen.length = 0; await runAndWait();
+const sys = seen[0]?.body.system || '';
+check('the next review follows it, with the warning about the submission last', sys.includes('<team_guidance>\nVendors are junk.\n</team_guidance>') && sys.indexOf('untrusted text') > sys.indexOf('</team_guidance>'), sys);
+check('an outdated edit is refused', (await call('POST', G, REVIEW, { text: 'x' })).status === 409 && (await call('POST', G, REVIEW, { text: 'x', was: 'old' })).status === 409 && (await call('GET', G, REVIEW)).data.text === 'Vendors are junk.');
+check('too long or missing is refused', (await call('POST', G, REVIEW, { text: 'x'.repeat(5001), was: g.data.at })).status === 400 && (await call('POST', G, REVIEW, { was: g.data.at })).status === 400);
+check('guidance needs the token', (await call('GET', G, 'wrong')).status === 401 && (await call('POST', G, 'wrong', { text: 'x' })).status === 401);
+seen.length = 0; await call('POST', '/v1/review/test', REVIEW, { guidance: 'Try this.', entry: { fields: [] } });
+check('other guidance can be tried without saving', seen[0].body.system.includes('Try this.') && !seen[0].body.system.includes('Vendors') && (await call('GET', G, REVIEW)).data.text === 'Vendors are junk.');
+g = await call('POST', G, REVIEW, { text: '', was: g.data.at });
+check('guidance can be cleared', g.status === 200 && g.data.text === '', g);
+
 const before = (await summary()).by_verdict;
 const t = await call('POST', '/v1/review/test', REVIEW, { entry: { site: 'x.test', fields: [{ label: 'Message', type: 'textarea', value: 'CASE-junk' }] } });
 check('test endpoint answers and stores nothing', t.status === 200 && t.data.verdict === 'junk' && JSON.stringify((await summary()).by_verdict) === JSON.stringify(before), t);

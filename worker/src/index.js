@@ -26,13 +26,15 @@
  *   GET   /v1/summary            counts for a quick glance, and whether the review is running
  *   GET   /v1/insights           how well each spam filter tells leads from junk, and changes worth making on a site
  *   POST  /v1/insights/dismiss   hide one suggestion ({key, by}); /v1/insights/restore brings them all back
- *   POST  /v1/review/test        what Claude would say about a made-up entry; nothing is stored
+ *   GET   /v1/guidance           the team's guidance for Claude, and Claude's built-in instructions
+ *   POST  /v1/guidance           replace it ({text, by, was}); was is the time of the version being edited
+ *   POST  /v1/review/test        what Claude would say about a made-up entry, optionally with other guidance; nothing is stored
  *
  * Secrets:  KEY_WRAP (encrypts site keys at rest), ADMIN_TOKEN, REVIEW_TOKEN, ANTHROPIC_API_KEY
  * Vars:     RETENTION_DAYS (default 45), HEARTBEAT_STALE_HOURS (default 48)
  */
 
-import { runReview, judge, configured, errorCode, UnusableAnswer } from './review.js';
+import { runReview, judge, configured, errorCode, getGuidance, instructions, UnusableAnswer } from './review.js';
 import { cleanUp, NEEDS, ERASE } from './cleanup.js';
 import { caughtBy, dismiss, insights } from './insights.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
@@ -111,6 +113,8 @@ async function route(request, env) {
       await env.DB.prepare('DELETE FROM dismissed').run();
       return json({ ok: true });
     }
+    if (method === 'GET' && path === '/v1/guidance') return json({ ...(await getGuidance(env)), built_in: instructions('') });
+    if (method === 'POST' && path === '/v1/guidance') return setGuidance(request, env);
     if (method === 'POST' && path === '/v1/review/test') return testReview(request, env);
     const m = path.match(/^\/v1\/entries\/(\d+)$/);
     if (m && method === 'GET') return getEntry(Number(m[1]), env);
@@ -571,6 +575,24 @@ function hydrate(row) {
 
 /* ---------------------------------------------------------------- retention */
 
+/** Applies from the next review on. Entries that already have a verdict keep it. */
+const MAX_GUIDANCE = 5000;
+async function setGuidance(request, env) {
+  const body = await request.json().catch(() => null);
+  if (typeof body?.text !== 'string') throw new HttpError(400, 'text is required');
+  const text = body.text.trim();
+  if (text.length > MAX_GUIDANCE) throw new HttpError(400, 'too_long');
+  const at = new Date().toISOString();
+  // Saves only over the version the person was editing, so two people can't undo each other's changes unseen.
+  const saved = await env.DB.prepare(
+    `INSERT INTO guidance (id, text, by, at) SELECT 1, ?1, ?2, ?3
+     WHERE (SELECT at FROM guidance WHERE id = 1) IS ?4
+     ON CONFLICT (id) DO UPDATE SET text = excluded.text, by = excluded.by, at = excluded.at`
+  ).bind(text, clip(String(body.by || 'unknown'), 100), at, body.was || null).run();
+  if (!saved.meta.changes) throw new HttpError(409, 'changed_since');
+  return json(await getGuidance(env));
+}
+
 /** Try the review on a made-up entry, to check its judgement. Nothing is stored. */
 async function testReview(request, env) {
   if (!configured(env)) throw new HttpError(503, 'no_api_key');
@@ -582,7 +604,8 @@ async function testReview(request, env) {
   }
   if (!body || !body.entry || !Array.isArray(body.entry.fields)) throw new HttpError(400, 'entry.fields is required');
   try {
-    return json(await judge(env, body.entry, body.repeats));
+    const guidance = typeof body.guidance === 'string' ? body.guidance : (await getGuidance(env)).text;
+    return json(await judge(env, body.entry, body.repeats, guidance));
   } catch (err) {
     throw new HttpError(502, err instanceof UnusableAnswer ? `unusable_answer: ${err.message}` : errorCode(err));
   }

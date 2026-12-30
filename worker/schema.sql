@@ -81,3 +81,11 @@ CREATE TABLE IF NOT EXISTS dismissed (
   by    TEXT,
   at    TEXT
 );
+
+-- One row: what the team wants Claude to know when it judges entries, on every site.
+CREATE TABLE IF NOT EXISTS guidance (
+  id    INTEGER PRIMARY KEY CHECK (id = 1),
+  text  TEXT NOT NULL,
+  by    TEXT,
+  at    TEXT
+);

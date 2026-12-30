@@ -55,7 +55,7 @@ If it stops partway, it can leave test rows under a `smoke-<timestamp>.test` sit
 npx wrangler d1 execute cleanpass --remote --command "DELETE FROM entries WHERE site LIKE 'smoke-%.test'; DELETE FROM sites WHERE site LIKE 'smoke-%.test';"
 ```
 
-For a database made before plugin 2.7.2, run `add-login-url.sql` once before deploying, the same way as `schema.sql`. For one made before site suggestions, run `add-dismissed.sql` too.
+For a database made before plugin 2.7.2, run `add-login-url.sql` once before deploying, the same way as `schema.sql`. For one made before site suggestions, run `add-dismissed.sql` too, and for one made before the Guidance page, `add-guidance.sql`.
 
 ## 3. Issue or revoke a site key
 
@@ -128,6 +128,8 @@ WordPress keeps every entry in full, so CleanPass keeps less: no hidden or track
 When an entry is permanently deleted on the site, its contents, IP address and Claude's reason are erased here at once. The site, form, dates, statuses and verdict stay for counting. D1's own point-in-time backups (Time Travel) can still hold erased data until they expire.
 
 The filters that caught an entry (`caught_by`, read from their notes) are also kept, so the panel's Insights page (`GET /v1/insights`, `worker/src/insights.js`) can compare filters after the notes are erased. The page also suggests one change per site when the entries clearly support it (`worker/src/advice.js`). A dismissed suggestion stays hidden until twice as many entries are behind it.
+
+The panel's Guidance page (`/v1/guidance`) holds the team's own advice on what counts as spam. It is added to Claude's built-in instructions (`worker/src/review.js`) for every site, from the next review on.
 
 A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
