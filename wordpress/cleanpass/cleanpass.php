@@ -2,7 +2,7 @@
 /**
  * Plugin Name: CleanPass
  * Description: Sends every Gravity Forms entry, spam or not, to the LifeX review Worker, and reports later status changes (Not Spam, spam, trash, restore, delete). Sends the missed notifications when an entry is marked Not Spam.
- * Version:     2.7.2
+ * Version:     2.8.0
  * Author:      LifeX Marketing
  * Requires at least: 5.8
  * Requires PHP: 7.4
@@ -33,7 +33,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CLEANPASS_VERSION', '2.7.2' );
+define( 'CLEANPASS_VERSION', '2.8.0' );
 define( 'CLEANPASS_ORIGIN_META', 'cleanpass_first_status' ); // 'spam' or 'active': what the filter decided at submission
 define( 'CLEANPASS_DEFAULT_URL', 'https://cleanpass.lifex-marketing.workers.dev' );
 define( 'CLEANPASS_SETTINGS_OPTION', 'cleanpass_settings' ); // key, site it was saved for, rescue and environment choices
@@ -237,6 +237,53 @@ function cleanpass_flush_queue() {
 			cleanpass_log( 'queued ' . $job[0] . ' for entry ' . $job[1] . ' threw: ' . $e->getMessage() );
 		}
 	}
+}
+
+// Behind Cloudflare, Gravity Forms can record Cloudflare's address instead of the visitor's. This runs while the
+// visitor submits, so the entry itself, and anything that checks its address, gets the real one.
+add_filter( 'gform_ip_address', function ( $ip ) {
+	try {
+		return cleanpass_visitor_ip( $ip, $_SERVER );
+	} catch ( \Throwable $e ) {
+		cleanpass_log( 'gform_ip_address: ' . $e->getMessage() );
+		return $ip;
+	}
+}, 99 );
+
+/** Anyone can send a CF-Connecting-IP header, so it only counts when the connection really comes from Cloudflare. */
+function cleanpass_visitor_ip( $ip, $server ) {
+	$from = isset( $server['REMOTE_ADDR'] ) ? trim( (string) $server['REMOTE_ADDR'] ) : '';
+	$real = isset( $server['HTTP_CF_CONNECTING_IP'] ) ? trim( (string) $server['HTTP_CF_CONNECTING_IP'] ) : '';
+	// An address that isn't Cloudflare's is already right, or a site blanked it on purpose.
+	if ( ! cleanpass_is_cloudflare( $ip ) || ! cleanpass_is_cloudflare( $from ) || ! filter_var( $real, FILTER_VALIDATE_IP ) ) {
+		return $ip;
+	}
+	return $real;
+}
+
+/** Ranges from https://www.cloudflare.com/ips/ (also in the Worker's ip.js). */
+function cleanpass_is_cloudflare( $ip ) {
+	$ip = is_string( $ip ) && filter_var( $ip, FILTER_VALIDATE_IP ) ? inet_pton( $ip ) : false;
+	if ( false === $ip ) {
+		return false;
+	}
+	$ranges = array(
+		'173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+		'190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+		'104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+		'2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+	);
+	foreach ( $ranges as $range ) {
+		list( $base, $bits ) = explode( '/', $range );
+		$base  = inet_pton( $base );
+		$bytes = intdiv( (int) $bits, 8 );
+		$mask  = ( 0xff << ( 8 - (int) $bits % 8 ) ) & 0xff;
+		if ( strlen( $base ) === strlen( $ip ) && 0 === strncmp( $base, $ip, $bytes )
+			&& ( ord( $base[ $bytes ] ) & $mask ) === ( ord( $ip[ $bytes ] ) & $mask ) ) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Every new submission, spam or not. Gravity Forms runs this hook for spam entries too.

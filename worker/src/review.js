@@ -68,7 +68,7 @@ function client(env) {
 }
 
 /** What Claude sees: the name and message, and facts about the contact details rather than the details (see trim.js). */
-export function describe(e, repeats = {}) {
+export function describe(e, repeats) {
   return JSON.stringify({
     site: e.site,
     form: e.form_title,
@@ -81,7 +81,7 @@ export function describe(e, repeats = {}) {
       tools: e.spam_tools || [],
       notes: (e.notes || []).filter(keepNote).slice(0, 5).map((n) => mask(n.text)),
     },
-    same_network_address_last_7_days: { entries: repeats.entries || 1, sites: repeats.sites || 1 },
+    same_network_address_last_7_days: repeats?.entries ? { entries: repeats.entries, sites: repeats.sites || 1 } : 'not known',
   }, null, 1);
 }
 
@@ -156,7 +156,7 @@ export async function runReview(env, hydrate) {
 }
 
 async function repeatsFor(env, e) {
-  if (!e.ip) return {};
+  if (!e.ip) return null;
   const since = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
   return env.DB.prepare(
     'SELECT COUNT(*) AS entries, COUNT(DISTINCT site) AS sites FROM entries WHERE ip = ?1 AND received_at >= ?2'

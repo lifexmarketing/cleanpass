@@ -49,8 +49,8 @@ const signed = async (path, data) => {
   const r = await fetch(BASE + path, { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-CleanPass-Site': SITE, 'X-CleanPass-Timestamp': ts, 'X-CleanPass-Signature': createHmac('sha256', KEY).update(`${ts}.${body}`).digest('hex') } });
   if (!r.ok) throw new Error(`${path} ${r.status}`);
 };
-const add = (id, message, status = 'spam') => signed('/v1/ingest', { site: SITE, entry: {
-  entry_id: id, form_id: 1, form_title: 'Contact', status, submitted_at: new Date().toISOString(), source_url: `https://${SITE}/`, ip: '203.0.113.9',
+const add = (id, message, status = 'spam', ip = '203.0.113.9') => signed('/v1/ingest', { site: SITE, entry: {
+  entry_id: id, form_id: 1, form_title: 'Contact', status, submitted_at: new Date().toISOString(), source_url: `https://${SITE}/`, ip,
   fields: [{ label: 'Name', type: 'name', value: 'Dana Whitfield' }, { label: 'Email', type: 'email', value: 'dana@private.test' }, { label: 'Phone', type: 'phone', value: '585-234-5678' }, { label: 'Message', type: 'textarea', value: message }],
   notes: [{ type: 'user', text: 'Reason: headless browser', by: 'Filter', date: '2026-01-01 00:00:00' }, { type: 'notification', text: 'Sent to owner@client.test', by: 'GF', date: '2026-01-01 00:00:00' }] } });
 const run = async () => { await fetch(`${BASE}/__scheduled?cron=*/5+*+*+*+*`); };
@@ -109,6 +109,9 @@ check('a run is limited to 10 entries', seen.length === 10, seen.length);
 await signed('/v1/ingest', { site: SITE, entry: { entry_id: 1, form_id: 1, form_title: 'Contact', status: 'spam', fields: [], notes: [] } });
 check('a resent entry keeps its verdict', (await rows())[1].verdict === 'lead');
 
+await add(33, 'Behind a proxy', 'active', '172.70.1.2'); await add(34, 'Odd address', 'active', '1'); seen.length = 0; await runAndWait();
+r = await rows();
+check("Cloudflare's address and invalid ones are dropped, and not counted", !r[33].ip && !r[34].ip && r[1].ip === '203.0.113.9' && ['Behind a proxy', 'Odd address'].every((m) => seen.find((x) => x.text.includes(m))?.text.includes('"same_network_address_last_7_days": "not known"')), [r[33], seen.length]);
 const G = '/v1/guidance';
 check('no guidance: nothing about it is sent', !JSON.stringify(sent.body.system).includes('team_guidance') && (await call('GET', G, REVIEW)).data.built_in === sent.body.system);
 let g = await call('POST', G, REVIEW, { text: '  Vendors are junk.  ', by: 'a@example.com' });

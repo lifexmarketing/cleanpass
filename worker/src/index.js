@@ -36,6 +36,7 @@
 
 import { runReview, judge, configured, errorCode, getGuidance, instructions, UnusableAnswer } from './review.js';
 import { cleanUp, NEEDS, ERASE } from './cleanup.js';
+import { visitorIp } from './ip.js';
 import { caughtBy, dismiss, insights } from './insights.js';
 import { keepField, keepNote, pageOnly, fromAd } from './trim.js';
 
@@ -237,7 +238,7 @@ async function handleIngest({ site, body }, env) {
       clip(str(e.submitted_at), 40),
       now,
       clip(pageOnly(str(e.source_url)), 2000),
-      clip(str(e.ip), 64),
+      visitorIp(e.ip),
       fromAd(e, sent) ? 1 : 0,
       emailDomain(fields),
       JSON.stringify(fields),

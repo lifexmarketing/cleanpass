@@ -139,13 +139,15 @@ A daily cron (07:17 UTC, `worker/src/cleanup.js`) does three things:
 
 ## WordPress plugin
 
-`wordpress/cleanpass/cleanpass.php` (v2.7.2) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
+`wordpress/cleanpass/cleanpass.php` (v2.8.0) is a regular plugin, not an mu-plugin. Download `cleanpass.zip` from the [latest release](https://github.com/lifexmarketing/cleanpass/releases/latest), upload it under Plugins → Add New → Upload, and activate it. Then open **Forms → CleanPass**, paste the site's key from step 3 (or from the LifeX MCP panel: CleanPass → Sites), and click **Save settings**. Saving tests the key with a heartbeat and says whether the Worker accepted it.
 
 Every setting lives on that page; there is nothing to add to `wp-config.php`:
 
 - **CleanPass key:** write-only. The page never shows it again; paste a new key to replace it, or remove it. Deleting the plugin deletes the key.
 - **Rescue emails:** send the form's notification emails when an entry the filter caught is marked Not Spam (on by default).
 - **Environments:** also send when `WP_ENVIRONMENT_TYPE` is not `production` (off by default).
+
+Behind Cloudflare, the plugin records the visitor's address from Cloudflare's `CF-Connecting-IP` header, but only when the connection comes from Cloudflare, since anyone can send that header. The Worker drops Cloudflare's own addresses from sites that haven't updated, so visitors sharing one don't look like a single sender. Tests: `php wordpress/ip-test.php` and `node worker/scripts/ip-test.mjs`.
 
 The Worker address is built in. Saving a key also records the site's address (without `www.`), which is the name the site reports as. If the site's address later changes, as on a staging copy made from the live database, sending pauses and the Plugins screen says why. A live site that moved needs a key issued for its new name.
 
